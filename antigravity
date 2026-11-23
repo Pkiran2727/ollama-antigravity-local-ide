@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Ollama Antigravity IDE Launcher
+# This is the same as run-linux.sh — always uses the portable codium build
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export ELECTRON_ENABLE_LOGGING=false
+exec "$SCRIPT_DIR/ollama-antigravity-linux/codium" \
+  --user-data-dir="$SCRIPT_DIR/ollama-antigravity-linux/data/user-data" \
+  --extensions-dir="$SCRIPT_DIR/ollama-antigravity-linux/data/extensions" \
+  "$@"

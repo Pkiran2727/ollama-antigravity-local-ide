@@ -1,0 +1,141 @@
+{
+  "name": "antigravity-cascade",
+  "displayName": "Antigravity Cascade AI",
+  "description": "Antigravity Native AI Assistant powered by Ollama, DeepSeek-R1 & CodeLLMs (No Copilot, 100% Local)",
+  "version": "1.2.0",
+  "publisher": "antigravity-ide",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "activationEvents": [
+    "*"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "antigravity-cascade-container",
+          "title": "Antigravity Cascade",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "antigravity-cascade-container": [
+        {
+          "type": "webview",
+          "id": "antigravity.cascadeView",
+          "name": "Cascade Assistant"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "antigravity.selectModel",
+        "title": "Select Ollama Model",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.inlineEdit",
+        "title": "Inline Edit Code (Ctrl+I)",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.toggleAutocomplete",
+        "title": "Toggle Antigravity Tab Autocomplete",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.setHost",
+        "title": "Configure Ollama Server Host",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.openSettings",
+        "title": "Open Antigravity AI Settings",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.visionInspect",
+        "title": "Chromium Vision Inspect Webpage",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.reviewDiff",
+        "title": "Review Proposed Changes in Visual Diff Viewer",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.reindexCodebase",
+        "title": "Re-index Project Codebase",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.newChat",
+        "title": "New Chat Session",
+        "category": "Antigravity",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravity.reloadMcp",
+        "title": "Reload MCP Servers & Skills",
+        "category": "Antigravity"
+      },
+      {
+        "command": "antigravity.listMcpTools",
+        "title": "List Discovered MCP Tools",
+        "category": "Antigravity"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "antigravity.inlineEdit",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "Antigravity Cascade",
+      "properties": {
+        "antigravity.ollamaHost": {
+          "type": "string",
+          "default": "http://192.168.1.34:11434",
+          "description": "Ollama server URL (e.g. http://192.168.1.34:11434 or http://localhost:11434)"
+        },
+        "antigravity.defaultModel": {
+          "type": "string",
+          "default": "deepseek-r1:14b",
+          "description": "Default Ollama model to use for Cascade"
+        },
+        "antigravity.reasoningLevel": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "default": "medium",
+          "description": "Reasoning thinking budget: Low (fast), Medium (balanced), High (deep reasoning)"
+        },
+        "antigravity.contextWindow": {
+          "type": "number",
+          "default": 32768,
+          "description": "Context window in tokens (e.g. 8192, 16384, 32768, 65536)"
+        },
+        "antigravity.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "description": "Sampling temperature (0.0 to 1.0)"
+        },
+        "antigravity.visionHost": {
+          "type": "string",
+          "default": "http://localhost:5050",
+          "description": "Chromium Vision Subagent microservice endpoint"
+        },
+        "antigravity.enableAutocomplete": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Antigravity Tab (Ghost text inline autocomplete)"
+        }
+      }
+    }
+  }
+}

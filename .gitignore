@@ -1,0 +1,33 @@
+# ============================================================
+# Ollama Antigravity IDE - .gitignore
+# ============================================================
+
+# Distro packages (huge binaries - download separately)
+ollama-antigravity-linux/
+ollama-antigravity-windows/
+
+# Node modules
+node_modules/
+
+# Local IDE profile (user-specific data)
+ide-profile/
+
+# Build artifacts
+*.vsix
+out/
+dist/
+
+# Screenshots and test artifacts
+agents/job-apply-agent/job_application_success.png
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+*.log

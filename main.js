@@ -1,0 +1,282 @@
+const { app, BrowserWindow, ipcMain } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const { exec } = require('child_process');
+
+let mainWindow;
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1500,
+    height: 950,
+    minWidth: 1000,
+    minHeight: 700,
+    title: 'Antigravity IDE (Local Ollama)',
+    backgroundColor: '#111113',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+app.whenReady().then(() => {
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+// IPC File System Handlers
+let workspaceDir = process.cwd();
+
+ipcMain.handle('get-workspace', () => workspaceDir);
+
+ipcMain.handle('set-workspace', (event, newPath) => {
+  if (fs.existsSync(newPath)) {
+    workspaceDir = newPath;
+    return { success: true, workspace: workspaceDir };
+  }
+  return { success: false, error: 'Directory does not exist' };
+});
+
+ipcMain.handle('list-files', async (event, subDir = '') => {
+  try {
+    const targetDir = path.resolve(workspaceDir, subDir);
+    if (!fs.existsSync(targetDir)) return { error: 'Path not found' };
+
+    const entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
+    const items = entries
+      .filter((e) => !e.name.startsWith('.') && e.name !== 'node_modules')
+      .map((e) => ({
+        name: e.name,
+        isDirectory: e.isDirectory(),
+        relativePath: path.relative(workspaceDir, path.join(targetDir, e.name))
+      }));
+
+    return { items };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('read-file', async (event, relPath, startLine, endLine) => {
+  try {
+    const fullPath = path.resolve(workspaceDir, relPath);
+    if (!fs.existsSync(fullPath)) return { error: `File not found: ${relPath}` };
+
+    const content = await fs.promises.readFile(fullPath, 'utf-8');
+    if (!startLine && !endLine) {
+      return { content };
+    }
+
+    const lines = content.split('\n');
+    const start = startLine ? Math.max(1, startLine) : 1;
+    const end = endLine ? Math.min(lines.length, endLine) : lines.length;
+    const slice = lines.slice(start - 1, end).join('\n');
+    return { content: slice, totalLines: lines.length };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('write-file', async (event, relPath, content, overwrite = true) => {
+  try {
+    const fullPath = path.resolve(workspaceDir, relPath);
+    if (fs.existsSync(fullPath) && !overwrite) {
+      return { error: `File already exists at ${relPath}` };
+    }
+    const dir = path.dirname(fullPath);
+    if (!fs.existsSync(dir)) {
+      await fs.promises.mkdir(dir, { recursive: true });
+    }
+    await fs.promises.writeFile(fullPath, content, 'utf-8');
+    return { success: true, message: `Saved ${relPath}` };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('replace-content', async (event, relPath, targetContent, replacementContent) => {
+  try {
+    const fullPath = path.resolve(workspaceDir, relPath);
+    if (!fs.existsSync(fullPath)) return { error: `File not found: ${relPath}` };
+
+    let original = await fs.promises.readFile(fullPath, 'utf-8');
+
+    // Attempt 1: Exact match
+    if (original.includes(targetContent)) {
+      const occurrences = original.split(targetContent).length - 1;
+      if (occurrences > 1) {
+        return { error: `Target code appears ${occurrences} times in file. Provide more context.` };
+      }
+      original = original.replace(targetContent, replacementContent);
+      await fs.promises.writeFile(fullPath, original, 'utf-8');
+      return { success: true, message: `Updated ${relPath}` };
+    }
+
+    // Attempt 2: Line-ending normalization
+    const normOriginal = original.replace(/\r\n/g, '\n');
+    const normTarget = targetContent.replace(/\r\n/g, '\n');
+    const normReplacement = replacementContent.replace(/\r\n/g, '\n');
+
+    if (normOriginal.includes(normTarget)) {
+      const replaced = normOriginal.replace(normTarget, normReplacement);
+      await fs.promises.writeFile(fullPath, replaced, 'utf-8');
+      return { success: true, message: `Updated ${relPath} (normalized endings)` };
+    }
+
+    // Attempt 3: Indentation-tolerant matching
+    const targetLines = normTarget.trim().split('\n').map((l) => l.trim());
+    const origLines = normOriginal.split('\n');
+
+    let foundIdx = -1;
+    for (let i = 0; i <= origLines.length - targetLines.length; i++) {
+      let match = true;
+      for (let j = 0; j < targetLines.length; j++) {
+        if (origLines[i + j].trim() !== targetLines[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        foundIdx = i;
+        break;
+      }
+    }
+
+    if (foundIdx !== -1) {
+      origLines.splice(foundIdx, targetLines.length, normReplacement);
+      await fs.promises.writeFile(fullPath, origLines.join('\n'), 'utf-8');
+      return { success: true, message: `Updated ${relPath} (fuzzy matched)` };
+    }
+
+    return { error: `Could not find target code in ${relPath}` };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('run-command', (event, command, timeoutMs = 30000) => {
+  return new Promise((resolve) => {
+    exec(command, { cwd: workspaceDir, timeout: timeoutMs, maxBuffer: 1024 * 1024 * 5 }, (error, stdout, stderr) => {
+      let result = '';
+      if (stdout) result += `[STDOUT]:\n${stdout}\n`;
+      if (stderr) result += `[STDERR]:\n${stderr}\n`;
+      if (error) {
+        result += `[EXIT CODE]: ${error.code || 1}\n[ERROR]: ${error.message}`;
+      } else {
+        result += `[EXIT CODE]: 0 (Success)`;
+      }
+      resolve({ output: result.trim() });
+    });
+  });
+});
+
+// Stream Ollama to Renderer
+ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWindow, requestId }) => {
+  const cleanHost = (host || 'http://192.168.1.34:11434').replace(/\/+$/, '');
+  const url = new URL(`${cleanHost}/api/chat`);
+  const isHttps = url.protocol === 'https:';
+  const transport = isHttps ? https : http;
+
+  const payload = JSON.stringify({
+    model: model || 'deepseek-r1:14b',
+    messages: messages,
+    stream: true,
+    options: {
+      num_ctx: contextWindow || 32768,
+      temperature: 0.2
+    }
+  });
+
+  const req = transport.request(
+    {
+      hostname: url.hostname,
+      port: url.port || (isHttps ? 443 : 80),
+      path: url.pathname + url.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload)
+      }
+    },
+    (res) => {
+      if (res.statusCode && res.statusCode >= 400) {
+        let errBody = '';
+        res.on('data', (c) => (errBody += c));
+        res.on('end', () => {
+          event.sender.send(`ollama-error-${requestId}`, `HTTP ${res.statusCode}: ${errBody}`);
+        });
+        return;
+      }
+
+      let buffer = '';
+      let isThinking = false;
+
+      res.on('data', (chunk) => {
+        buffer += chunk.toString('utf-8');
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const parsed = JSON.parse(trimmed);
+            const token = parsed.message?.content || '';
+            if (!token) continue;
+
+            let remaining = token;
+            while (remaining.length > 0) {
+              if (!isThinking) {
+                const thinkStart = remaining.indexOf('<think>');
+                if (thinkStart !== -1) {
+                  const before = remaining.substring(0, thinkStart);
+                  if (before) event.sender.send(`ollama-content-${requestId}`, before);
+                  isThinking = true;
+                  remaining = remaining.substring(thinkStart + 7);
+                } else {
+                  event.sender.send(`ollama-content-${requestId}`, remaining);
+                  remaining = '';
+                }
+              } else {
+                const thinkEnd = remaining.indexOf('</think>');
+                if (thinkEnd !== -1) {
+                  const thought = remaining.substring(0, thinkEnd);
+                  if (thought) event.sender.send(`ollama-thought-${requestId}`, thought);
+                  isThinking = false;
+                  remaining = remaining.substring(thinkEnd + 8);
+                } else {
+                  event.sender.send(`ollama-thought-${requestId}`, remaining);
+                  remaining = '';
+                }
+              }
+            }
+          } catch {}
+        }
+      });
+
+      res.on('end', () => {
+        event.sender.send(`ollama-done-${requestId}`);
+      });
+    }
+  );
+
+  req.on('error', (err) => {
+    event.sender.send(`ollama-error-${requestId}`, err.message);
+  });
+
+  req.write(payload);
+  req.end();
+});

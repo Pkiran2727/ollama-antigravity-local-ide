@@ -1,0 +1,429 @@
+// Standalone Antigravity Local IDE Client
+const api = window.antigravityApi;
+
+// DOM Elements
+const workspaceDisplay = document.getElementById('current-workspace-display');
+const fileTreeContainer = document.getElementById('file-tree-container');
+const refreshTreeBtn = document.getElementById('refresh-tree-btn');
+const activeTabTitle = document.getElementById('active-tab-title');
+const codeEditor = document.getElementById('code-editor');
+const saveFileBtn = document.getElementById('save-file-btn');
+const terminalDrawer = document.getElementById('terminal-drawer');
+const terminalLog = document.getElementById('terminal-log-content');
+const clearTermBtn = document.getElementById('clear-term-btn');
+
+// Agent Elements
+const agentFeed = document.getElementById('agent-messages-container');
+const agentPrompt = document.getElementById('agent-prompt');
+const agentSendBtn = document.getElementById('agent-send-btn');
+const agentStopBtn = document.getElementById('agent-stop-btn');
+const clearAgentBtn = document.getElementById('clear-agent-btn');
+const agentStatusBar = document.getElementById('agent-status-bar');
+
+let currentActiveFile = null;
+let currentWorkspace = '';
+let agentHistory = [];
+let isAgentRunning = false;
+let pendingApprovals = new Map();
+
+// Configuration
+const config = {
+  host: 'http://192.168.1.34:11434',
+  model: 'deepseek-r1:14b',
+  contextWindow: 32768,
+  autoApproveReadOnly: true,
+  autoApproveWrite: false,
+  autoApproveTerminal: false
+};
+
+// Initialize
+async function init() {
+  currentWorkspace = await api.getWorkspace();
+  workspaceDisplay.textContent = currentWorkspace;
+  await loadFileTree();
+
+  setupEventListeners();
+  logTerminal(`Antigravity Standalone IDE ready.\nOllama Host: ${config.host}\nModel: ${config.model}`);
+}
+
+async function loadFileTree(subDir = '') {
+  fileTreeContainer.innerHTML = '';
+  const res = await api.listFiles(subDir);
+  if (res.error) {
+    fileTreeContainer.innerHTML = `<div style="color: var(--danger); padding: 8px;">${res.error}</div>`;
+    return;
+  }
+
+  res.items.forEach((item) => {
+    const el = document.createElement('div');
+    el.className = 'tree-item';
+    el.innerHTML = `<span>${item.isDirectory ? '📁' : '📄'}</span><span>${item.name}</span>`;
+
+    if (!item.isDirectory) {
+      el.addEventListener('click', () => openFile(item.relativePath));
+    }
+    fileTreeContainer.appendChild(el);
+  });
+}
+
+async function openFile(relPath) {
+  const res = await api.readFile(relPath);
+  if (res.error) {
+    logTerminal(`Error opening ${relPath}: ${res.error}`);
+    return;
+  }
+
+  currentActiveFile = relPath;
+  activeTabTitle.textContent = relPath.split('/').pop();
+  codeEditor.value = res.content;
+
+  // Highlight active item
+  document.querySelectorAll('.tree-item').forEach((item) => {
+    if (item.textContent.includes(activeTabTitle.textContent)) {
+      item.classList.add('active');
+    } else {
+      item.classList.remove('active');
+    }
+  });
+}
+
+async function saveCurrentFile() {
+  if (!currentActiveFile) return;
+  const content = codeEditor.value;
+  const res = await api.writeFile(currentActiveFile, content, true);
+  if (res.error) {
+    logTerminal(`Error saving ${currentActiveFile}: ${res.error}`);
+  } else {
+    logTerminal(`Saved: ${currentActiveFile}`);
+  }
+}
+
+function logTerminal(text) {
+  terminalLog.textContent += `\n${text}`;
+  terminalLog.scrollTop = terminalLog.scrollHeight;
+}
+
+// ---------------- Agentic Loop ---------------- //
+
+function buildSystemPrompt() {
+  return `You are Antigravity, an expert autonomous AI pair programmer running inside a standalone IDE.
+Workspace Directory: "${currentWorkspace}"
+
+You have full authority to inspect the codebase, edit files, and execute terminal commands to achieve the user's goal.
+
+### AVAILABLE TOOLS:
+- read_file(filePath, startLine?, endLine?)
+- write_file(filePath, content, overwrite?)
+- replace_file_content(filePath, targetContent, replacementContent)
+- run_command(command, timeoutMs?)
+- list_directory(dirPath?)
+
+### HOW TO CALL A TOOL:
+Whenever you need to read a file, edit code, run terminal commands, or list files, you MUST invoke a tool using this EXACT Markdown codeblock:
+
+\`\`\`tool_call
+{
+  "tool": "tool_name",
+  "parameters": {
+    "param1": "value1"
+  }
+}
+\`\`\`
+
+### RULES:
+1. Always explore first: Read files before modifying anything.
+2. For modifying existing code, use "replace_file_content".
+3. After each tool execution, you will receive the result and decide the next action.
+4. Once completed, provide a clear, concise summary without calling more tools.`;
+}
+
+async function submitAgentPrompt() {
+  const text = agentPrompt.value.trim();
+  if (!text || isAgentRunning) return;
+
+  agentPrompt.value = '';
+  appendUserMessage(text);
+  setRunningState(true);
+
+  if (agentHistory.length === 0) {
+    agentHistory.push({ role: 'system', content: buildSystemPrompt() });
+  }
+
+  // Add open file context
+  let fullPrompt = text;
+  if (currentActiveFile) {
+    fullPrompt += `\n\n[Currently Active Editor File: ${currentActiveFile}]\n\`\`\`\n${codeEditor.value.slice(0, 3000)}\n\`\`\``;
+  }
+
+  agentHistory.push({ role: 'user', content: fullPrompt });
+  await runAgentCycle();
+}
+
+async function runAgentCycle() {
+  let iterations = 0;
+  const maxIterations = 15;
+
+  while (iterations < maxIterations && isAgentRunning) {
+    iterations++;
+    agentStatusBar.textContent = `Step ${iterations}: Thinking with DeepSeek-R1...`;
+
+    let currentThought = '';
+    let currentContent = '';
+    const msgDiv = createAssistantContainer();
+    let thinkBox = null;
+    let thinkBody = null;
+    let contentDiv = null;
+
+    try {
+      await new Promise((resolve, reject) => {
+        api.streamOllama(
+          {
+            host: config.host,
+            model: config.model,
+            contextWindow: config.contextWindow,
+            messages: agentHistory
+          },
+          {
+            onThought: (delta) => {
+              currentThought += delta;
+              if (!thinkBox) {
+                thinkBox = document.createElement('details');
+                thinkBox.className = 'think-box';
+                thinkBox.open = true;
+                thinkBox.innerHTML = `<summary>🧠 Thinking Process</summary><div class="think-body"></div>`;
+                thinkBody = thinkBox.querySelector('.think-body');
+                msgDiv.querySelector('.msg-body').appendChild(thinkBox);
+              }
+              thinkBody.textContent += delta;
+              scrollAgentFeed();
+            },
+            onContent: (delta) => {
+              currentContent += delta;
+              if (thinkBox && thinkBox.open) thinkBox.open = false;
+
+              if (!contentDiv) {
+                contentDiv = document.createElement('div');
+                msgDiv.querySelector('.msg-body').appendChild(contentDiv);
+              }
+              contentDiv.textContent += delta;
+              scrollAgentFeed();
+            },
+            onError: (err) => reject(new Error(err)),
+            onDone: () => resolve()
+          }
+        );
+      });
+    } catch (err) {
+      agentStatusBar.textContent = `Error: ${err.message}`;
+      logTerminal(`Agent Error: ${err.message}`);
+      setRunningState(false);
+      return;
+    }
+
+    agentHistory.push({ role: 'assistant', content: currentContent });
+
+    // Parse tool call
+    const toolCall = parseToolCall(currentContent);
+    if (!toolCall) {
+      agentStatusBar.textContent = 'Task completed.';
+      setRunningState(false);
+      return;
+    }
+
+    // Handle tool call
+    agentStatusBar.textContent = `Executing ${toolCall.tool}...`;
+    const toolCallId = `tc_${Date.now()}`;
+    const approved = await requestToolApproval(toolCallId, toolCall.tool, toolCall.parameters, msgDiv);
+
+    if (!approved) {
+      const rejectMsg = `User rejected execution of tool ${toolCall.tool}.`;
+      agentHistory.push({ role: 'user', content: rejectMsg });
+      continue;
+    }
+
+    const result = await executeTool(toolCall.tool, toolCall.parameters);
+    renderToolResult(toolCallId, result);
+
+    agentHistory.push({ role: 'user', content: `[TOOL RESULT for ${toolCall.tool}]:\n${result}` });
+
+    // If file was modified, reload editor and file tree
+    if (['write_file', 'replace_file_content'].includes(toolCall.tool)) {
+      await loadFileTree();
+      if (currentActiveFile && toolCall.parameters.filePath === currentActiveFile) {
+        await openFile(currentActiveFile);
+      }
+    }
+  }
+
+  setRunningState(false);
+}
+
+function parseToolCall(content) {
+  const match = content.match(/```tool_call\s*([\s\S]*?)\s*```/i);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (parsed.tool) return parsed;
+  } catch {}
+  return null;
+}
+
+async function requestToolApproval(toolCallId, tool, params, container) {
+  const isReadOnly = ['read_file', 'list_directory'].includes(tool);
+  if (isReadOnly && config.autoApproveReadOnly) return true;
+  if (tool === 'run_command' && config.autoApproveTerminal) return true;
+  if (['write_file', 'replace_file_content'].includes(tool) && config.autoApproveWrite) return true;
+
+  return new Promise((resolve) => {
+    pendingApprovals.set(toolCallId, resolve);
+
+    const card = document.createElement('div');
+    card.className = 'tool-card';
+    card.id = toolCallId;
+    card.innerHTML = `
+      <div class="tool-header">
+        <span class="tool-name">⚡ Tool: ${tool}</span>
+        <span class="tool-badge running" id="badge-${toolCallId}">Awaiting Approval</span>
+      </div>
+      <div class="tool-content">${JSON.stringify(params, null, 2)}</div>
+      <div class="tool-actions" id="actions-${toolCallId}">
+        <button class="btn-approve" onclick="resolveApproval('${toolCallId}', true)">Approve</button>
+        <button class="btn-reject" onclick="resolveApproval('${toolCallId}', false)">Reject</button>
+      </div>
+    `;
+    container.querySelector('.msg-body').appendChild(card);
+    scrollAgentFeed();
+  });
+}
+
+window.resolveApproval = function(toolCallId, approved) {
+  const resolver = pendingApprovals.get(toolCallId);
+  if (resolver) {
+    resolver(approved);
+    pendingApprovals.delete(toolCallId);
+  }
+  const actions = document.getElementById(`actions-${toolCallId}`);
+  if (actions) actions.style.display = 'none';
+
+  const badge = document.getElementById(`badge-${toolCallId}`);
+  if (badge) {
+    badge.className = approved ? 'tool-badge running' : 'tool-badge rejected';
+    badge.textContent = approved ? 'Executing...' : 'Rejected';
+  }
+};
+
+async function executeTool(tool, params) {
+  try {
+    switch (tool) {
+      case 'read_file': {
+        const res = await api.readFile(params.filePath, params.startLine, params.endLine);
+        return res.content || res.error;
+      }
+      case 'write_file': {
+        const res = await api.writeFile(params.filePath, params.content, params.overwrite ?? true);
+        return res.message || res.error;
+      }
+      case 'replace_file_content': {
+        const res = await api.replaceContent(params.filePath, params.targetContent, params.replacementContent);
+        return res.message || res.error;
+      }
+      case 'run_command': {
+        const res = await api.runCommand(params.command, params.timeoutMs);
+        logTerminal(`[Bash]: ${params.command}\n${res.output}`);
+        return res.output;
+      }
+      case 'list_directory': {
+        const res = await api.listFiles(params.dirPath);
+        if (res.error) return res.error;
+        return res.items.map((i) => `${i.isDirectory ? '[DIR]' : '[FILE]'} ${i.name}`).join('\n');
+      }
+      default:
+        return `Unknown tool: ${tool}`;
+    }
+  } catch (err) {
+    return `Tool execution failed: ${err.message}`;
+  }
+}
+
+function renderToolResult(toolCallId, result) {
+  const card = document.getElementById(toolCallId);
+  if (!card) return;
+
+  const badge = document.getElementById(`badge-${toolCallId}`);
+  if (badge) {
+    badge.className = 'tool-badge success';
+    badge.textContent = 'Completed';
+  }
+
+  const outDiv = document.createElement('div');
+  outDiv.className = 'tool-content';
+  outDiv.style.borderTop = '1px solid var(--border-color)';
+  outDiv.textContent = `[Output]:\n${result}`;
+  card.appendChild(outDiv);
+  scrollAgentFeed();
+}
+
+// UI Helpers
+function appendUserMessage(text) {
+  const el = document.createElement('div');
+  el.className = 'agent-msg user';
+  el.innerHTML = `<div class="msg-header">You</div><div class="msg-body">${escapeHtml(text)}</div>`;
+  agentFeed.appendChild(el);
+  scrollAgentFeed();
+}
+
+function createAssistantContainer() {
+  const el = document.createElement('div');
+  el.className = 'agent-msg assistant';
+  el.innerHTML = `<div class="msg-header">Antigravity</div><div class="msg-body"></div>`;
+  agentFeed.appendChild(el);
+  scrollAgentFeed();
+  return el;
+}
+
+function setRunningState(running) {
+  isAgentRunning = running;
+  agentSendBtn.style.display = running ? 'none' : 'block';
+  agentStopBtn.style.display = running ? 'block' : 'none';
+  if (!running) agentStatusBar.textContent = '';
+}
+
+function scrollAgentFeed() {
+  agentFeed.scrollTop = agentFeed.scrollHeight;
+}
+
+function escapeHtml(str) {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function setupEventListeners() {
+  refreshTreeBtn.addEventListener('click', () => loadFileTree());
+  saveFileBtn.addEventListener('click', saveCurrentFile);
+  clearTermBtn.addEventListener('click', () => { terminalLog.textContent = ''; });
+
+  agentSendBtn.addEventListener('click', submitAgentPrompt);
+  agentStopBtn.addEventListener('click', () => setRunningState(false));
+  clearAgentBtn.addEventListener('click', () => {
+    agentHistory = [];
+    agentFeed.innerHTML = '';
+    setRunningState(false);
+  });
+
+  agentPrompt.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitAgentPrompt();
+    }
+  });
+
+  // Ctrl+S shortcut to save file
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+      e.preventDefault();
+      saveCurrentFile();
+    }
+  });
+}
+
+// Start
+window.addEventListener('DOMContentLoaded', init);

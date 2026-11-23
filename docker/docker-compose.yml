@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  # Microservice 1: Chromium Vision Subagent
+  # Unlimited local browser automation, screenshots, DOM extraction & visual inspecting
+  vision-browser-agent:
+    build:
+      context: ./vision-browser
+      dockerfile: Dockerfile
+    container_name: antigravity-vision-agent
+    restart: unless-stopped
+    ports:
+      - "5050:5050"
+    shm_size: '2gb'
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PORT=5050
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5050/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - antigravity-net
+
+networks:
+  antigravity-net:
+    driver: bridge

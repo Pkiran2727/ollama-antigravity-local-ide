@@ -1,0 +1,25 @@
+{
+  "workbench.colorTheme": "Default Dark Modern",
+  "editor.fontSize": 14,
+  "editor.lineHeight": 22,
+  "editor.fontFamily": "'Fira Code', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+  "editor.fontLigatures": true,
+  "editor.smoothScrolling": true,
+  "editor.minimap.enabled": true,
+  "terminal.integrated.fontSize": 13,
+  "telemetry.telemetryLevel": "off",
+  "update.mode": "none",
+  "security.workspace.trust.enabled": false,
+  "security.workspace.trust.startupPrompt": "never",
+  "security.workspace.trust.emptyWindow": false,
+  "chat.commandCenter.enabled": false,
+  "github.copilot.enable": {
+    "*": false,
+    "plaintext": false,
+    "markdown": false,
+    "scminput": false
+  },
+  "antigravity.ollamaHost": "http://192.168.1.34:11434",
+  "antigravity.defaultModel": "deepseek-r1:14b",
+  "antigravity.autoGpuModel": true
+}

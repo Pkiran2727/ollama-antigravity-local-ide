@@ -1,0 +1,14 @@
+{
+  "name": "Kiran Kumar",
+  "email": "kiran.ai.dev@example.com",
+  "phone": "+91 9876543210",
+  "location": "Hyderabad, India",
+  "github": "https://github.com/kirankumar-ai",
+  "linkedin": "https://linkedin.com/in/kirankumar-ai",
+  "targetRole": "Senior AI / Full-Stack Engineer",
+  "experienceYears": 6,
+  "skills": [
+    "Python", "Node.js", "FastAPI", "React", "Docker", "Ollama", "LLMs", "Autonomous Agents"
+  ],
+  "summary": "Experienced AI & Software Engineer specialized in Local LLM integration, autonomous workflow agents, and full-stack development."
+}

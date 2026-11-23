@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-local",
+  "version": "1.0.0",
+  "description": "Antigravity Local Standalone AI IDE powered by Ollama and DeepSeek-R1",
+  "main": "main.js",
+  "bin": {
+    "antigravity-local": "./bin/antigravity-local"
+  },
+  "scripts": {
+    "start": "electron ."
+  },
+  "author": "Local Developer",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^34.5.1"
+  }
+}
