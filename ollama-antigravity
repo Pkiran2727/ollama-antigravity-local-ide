@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Ollama Antigravity IDE Launcher
+# Usage:
+#   ollama-antigravity              # Open IDE
+#   ollama-antigravity .            # Open current directory
+#   ollama-antigravity /path/dir    # Open target directory
+#   ollama-antigravity file.py      # Open specific file
+# ==============================================================================
+
+# Locate installation root directory
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+
+# If invoked from symlink in bin (e.g. ~/.local/bin or /usr/local/bin)
+if [ ! -f "$BASE_DIR/ollama-antigravity-linux/codium" ]; then
+    if [ -f "/Content/AI-PROJECTS/Ollama_Antigravity/ollama-antigravity-linux/codium" ]; then
+        BASE_DIR="/Content/AI-PROJECTS/Ollama_Antigravity"
+    fi
+fi
+
+CODIUM_BIN="$BASE_DIR/ollama-antigravity-linux/codium"
+
+if [ ! -x "$CODIUM_BIN" ]; then
+    echo "Error: Ollama Antigravity binary not found at $CODIUM_BIN" >&2
+    exit 1
+fi
+
+export ELECTRON_ENABLE_LOGGING=false
+export ELECTRON_NO_ATTACH_CONSOLE=true
+
+# Parse arguments to resolve relative paths like '.' or relative files
+RESOLVED_ARGS=()
+for arg in "$@"; do
+    if [ -e "$arg" ]; then
+        # Resolve to absolute path
+        RESOLVED_ARGS+=("$(readlink -f "$arg")")
+    else
+        RESOLVED_ARGS+=("$arg")
+    fi
+done
+
+if [ ${#RESOLVED_ARGS[@]} -eq 0 ]; then
+    exec "$CODIUM_BIN"
+else
+    exec "$CODIUM_BIN" "${RESOLVED_ARGS[@]}"
+fi
