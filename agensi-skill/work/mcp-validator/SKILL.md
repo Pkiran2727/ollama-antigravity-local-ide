@@ -1,6 +1,27 @@
 ---
 name: MCP Config Static Validator
 description: Statically validates the JSON syntax and structural schema of Model Context Protocol (MCP) configuration files. Redacts secrets and requires explicit user file authorization.
+summary: Validates the syntax and structural schema of Model Context Protocol (MCP) configuration files. Catches missing fields, type errors, and format issues with automated secret redaction and zero command execution.
+version: "1.0.0"
+tags:
+  - mcp
+  - model-context-protocol
+  - linter
+  - validator
+  - static-analysis
+  - security
+  - config-audit
+keywords:
+  - mcp config
+  - mcpServers
+  - schema validation
+  - secret redaction
+  - stdio mcp
+  - sse mcp
+use_cases:
+  - Pre-flight auditing of MCP configuration files before launching AI IDEs or clients.
+  - Detecting JSON syntax errors and malformed server definitions safely.
+  - Sanitizing configuration reports for CI/CD or logging without exposing secrets.
 ---
 
 # MCP Config Static Validator
@@ -8,7 +29,7 @@ description: Statically validates the JSON syntax and structural schema of Model
 ## 1. Overview & When to Use
 Use this skill when a user or developer wants to audit and validate a Model Context Protocol (MCP) configuration file before passing it to an AI IDE or MCP client.
 
-This skill performs a safe, static inspection of a single target JSON file using `scripts/validate_mcp_config.py`. It flags syntax errors, invalid schemas, missing required properties, conflicting command/URL declarations, and malformed environment variables.
+This skill performs a safe, static inspection of a single target JSON file using the bundled script `scripts/validate_mcp_config.py`. It flags syntax errors, invalid schemas, missing required properties, conflicting command/URL declarations, and malformed environment variables.
 
 ## 2. Mandatory User Authorization & File Boundaries
 - **Explicit Authorization Required**: The agent MUST ask for and obtain the user's explicit consent before inspecting any local configuration file.
@@ -62,18 +83,24 @@ All configuration data is treated as untrusted:
 - **Embedded URL Credentials & Tokens**: URLs with embedded userinfo (`user:pass@host`) or query tokens (`?token=secret`) are sanitized.
 - **Command Arguments**: Full argument arrays are NOT echoed verbatim in reports to prevent leaking flags like `--token=xyz`.
 
-## 5. How to Run the Script
-The agent MUST run the shipped script directly:
+## 5. Agensi Execution Instructions
+Agensi delivers the skill's supporting files individually. The agent executing this skill MUST follow the temporary-file execution model:
 
-```bash
-# Validate a specific MCP configuration file
-python3 scripts/validate_mcp_config.py /path/to/mcp_config.json
+1. **Retrieve Supporting File**: Retrieve `scripts/validate_mcp_config.py` from the loaded skill's supporting files.
+2. **User Authorization**: Ask the user to explicitly confirm and authorize the specific configuration file path to validate.
+3. **Write to Temporary File**: Write the exact script contents unchanged to a secure temporary file (for example, `/tmp/validate_mcp_config_<random>.py`).
+4. **Execute Unchanged**: Run the temporary script using code execution, passing only the authorized file path:
+   ```bash
+   # Validate an authorized MCP configuration file
+   python3 /tmp/validate_mcp_config_<random>.py /path/to/authorized/mcp_config.json
 
-# Output machine-readable JSON report
-python3 scripts/validate_mcp_config.py /path/to/mcp_config.json --json
-```
-
-Do not rewrite or recreate the script in the user's workspace.
+   # Produce JSON report for automated pipelines
+   python3 /tmp/validate_mcp_config_<random>.py /path/to/authorized/mcp_config.json --json
+   ```
+5. **No Permanent Copy**: Never copy the user's MCP configuration into another permanent file or directory.
+6. **No Raw Content Output**: Never dump or print the raw un-sanitized contents of the MCP configuration into chat or logs.
+7. **Return Sanitized Report**: Present the sanitized diagnostic report returned by the validator.
+8. **Clean Up**: Delete the temporary script file immediately after execution completes.
 
 ## 6. Interpreting Validation Results
 

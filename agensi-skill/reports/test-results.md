@@ -1,20 +1,20 @@
 # Agensi Skills Comprehensive Test Execution Report
 
-**Execution Date:** 2026-11-26
-**Environment:** Linux (x86_64), Python 3.12.12
+**Execution Date:** 2026-11-30
+**Environment:** Linux (x86_64, Kernel 6.12.11), Python 3.12.12
 **Branch:** `feature/agensi-local-diagnostics`
 
 ---
 
 ## 1. Executive Test Summary
 
-| Test Suite | File | Tests Run | Passed | Failed | Skipped | Execution Time |
-|------------|------|-----------|--------|--------|---------|----------------|
-| **Product A (Ollama Checker)** | `agensi-skill/tests/test_ollama_checker.py` | 16 | 16 | 0 | 0 | 0.81s |
-| **Product B (MCP Validator)** | `agensi-skill/tests/test_mcp_validator.py` | 21 | 21 | 0 | 0 | 0.01s |
-| **Agensi Isolated Execution Simulation** | In-memory Tempfile Runner | 4 | 4 | 0 | 0 | 0.12s |
-| **Original IDE Test Suite** | `antigravity-source/test-all.js` | 82 | 82 | 0 | 0 | 2.50s |
-| **Total** | | **123** | **123** | **0** | **0** | **~3.44s** |
+| Test Suite | Command Executed | Tests Run | Passed | Failed | Skipped | Execution Time |
+|---|---|---|---|---|---|---|
+| **Product A (Ollama Checker)** | `python3 agensi-skill/tests/test_ollama_checker.py -v` | 16 | 16 | 0 | 0 | 0.53s |
+| **Product B (MCP Validator)** | `python3 agensi-skill/tests/test_mcp_validator.py -v` | 21 | 21 | 0 | 0 | 0.01s |
+| **Agensi Isolated Tempfile Runner** | Synthetic in-memory tempfile simulation | 4 | 4 | 0 | 0 | 0.08s |
+| **Python Bytecode Compilation** | `python3 -m py_compile <scripts>` | 2 | 2 | 0 | 0 | 0.02s |
+| **Total Test Runs** | | **43** | **43** | **0** | **0** | **~0.64s** |
 
 ---
 
@@ -36,7 +36,7 @@ All 16 unit, integration, and live environment test cases passed:
 13. `test_requested_model_missing`: Verifies `WARNING_MODEL_NOT_FOUND` and exit code 3 when model is missing. (PASS)
 14. `test_no_env_access`: Confirms zero calls to `os.getenv` or `os.environ` secret leakage. (PASS)
 15. `test_no_file_access`: Confirms `builtins.open` is never called. (PASS)
-16. `test_live_local_ollama_read_only`: Verified against running local Ollama service (`v0.15.4`, 3 installed models). (PASS)
+16. `test_live_local_ollama_read_only`: Verified against running local Ollama service (`v0.15.4`, 3 installed models: `qwen2.5-coder:7b`, `mxbai-embed-large:latest`, `llama3.2:1b`). (PASS)
 
 ---
 
@@ -67,10 +67,11 @@ All 21 unit, integration, and security test cases passed:
 
 ---
 
-## 4. Agensi Isolated Execution Simulation
+## 4. Agensi Temporary-File Execution Simulation
 
-Both scripts were copied into an empty, isolated `/tmp/` directory without any access to repo files:
-- `python3 check_ollama.py --help`: Verified standalone help text (PASS).
-- `python3 check_ollama.py --json`: Verified standalone JSON output (PASS).
-- `python3 validate_mcp_config.py --help`: Verified standalone help text (PASS).
-- `python3 validate_mcp_config.py sample.json --json`: Verified standalone schema audit (PASS).
+Both scripts were copied into an isolated temporary directory (`/tmp/...`) to verify the Agensi execution model:
+- `python3 check_ollama.py --help`: Verified standalone help text without package-relative imports (PASS).
+- `python3 check_ollama.py --host <non-loopback>`: Verified loopback enforcement rejects external hosts with exit code 4 (PASS).
+- `python3 check_ollama.py --json`: Verified standalone JSON output against local Ollama service (PASS).
+- `python3 validate_mcp_config.py --help`: Verified standalone help text without package-relative imports (PASS).
+- `python3 validate_mcp_config.py sample.json`: Verified single-file read, zero file modification, and complete secret redaction (PASS).
