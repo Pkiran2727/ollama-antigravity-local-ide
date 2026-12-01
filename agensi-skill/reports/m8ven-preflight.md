@@ -1,111 +1,96 @@
 # M8VEN Trust Index Preparation & Preflight Audit Report
 
-**Audit Date:** 2026-11-30
+**Audit Date:** 2026-12-01
 **Target Repository:** `https://github.com/Pkiran2727/ollama-antigravity-local-ide`
-**Existing M8VEN Listing:** `https://m8ven.ai/mcp/pkiran2727/ollama-antigravity-local-ide-w9aehx`
-**Author:** Antigravity Autonomous Diagnostic Agent
-**Context / Scope:** Feature Branch (`feature/agensi-local-diagnostics`)
+**Referenced M8VEN Listing:** `https://m8ven.ai/mcp/pkiran2727/ollama-antigravity-local-ide-w9aehx`
+**Context / Scope:** Feature Branch (`feature/agensi-local-diagnostics`) — Owner Preflight Guide
 
 ---
 
-## 1. Architectural Clarification: Repository Type & Boundaries
+## 1. Repository Classification
 
-Before claiming or seeking verification on M8VEN, it is critical to classify what this repository actually contains:
+Before completing any claim or trust workflow on M8VEN, accurately classify what this repository actually is:
 
-| Architecture Layer | Present in Repository? | Role & Definition |
+| Component | Present? | Accurate Classification |
 |---|---|---|
-| **MCP Client** | **YES** (`mcpClient.js`) | Connects to external MCP servers over stdio, performs protocol handshakes, and exposes discovered tools to the IDE agent. |
-| **MCP Configuration** | **YES** (`docker/mcp-config/mcp_config.json`) | Defines server endpoints and command launch parameters for MCP clients. |
-| **Standalone MCP Server** | **NO** | The repository **does NOT expose its own MCP server**. It consumes tools; it does not host a daemon implementing the MCP protocol. |
-| **Agent Skills** | **YES** (`agensi-skill/**`) | Standalone instruction runbooks (`SKILL.md`) and diagnostic Python scripts for AI agents on marketplaces (Agensi). |
+| **IDE Application** | **YES** | Electron / Code-OSS desktop IDE project (`main.js`, `renderer/`, `antigravity-source/`). |
+| **Embedded MCP Client** | **YES** | `antigravity-source/extensions/antigravity-cascade/mcpClient.js` connects to external stdio MCP servers configured by the user. |
+| **Agent-Tools Integration** | **YES** | Integrates local Ollama inference, browser vision microservice, project rules (`rulesLoader.js`), skills (`skillsLoader.js`), and Agensi diagnostic skills (`agensi-skill/**`). |
+| **Standalone MCP Server** | **NO** | The repository **does NOT implement or expose a standalone MCP server**. |
 
 > [!IMPORTANT]
-> **Do not describe this repository as a standalone MCP server on M8VEN.**
-> It is an AI-powered IDE with an embedded MCP client. Requesting or claiming behavioral "Tool Trust" verification for tools the repository does not expose is invalid and will fail audits.
+> - Do **not** represent this repository as a standalone MCP server.
+> - Do **not** represent the two Agensi skill ZIP packages (`agensi-skill/dist/*.zip`) as independent MCP servers. They are standalone agent skills (`SKILL.md` + Python scripts).
 
 ---
 
-## 2. Explanation of the Two M8VEN Verification Levels
+## 2. Publisher Verification vs. M8VEN Tool Trust (Two Separate Levels)
 
-M8VEN offers two distinct trust levels with fundamentally different evaluation models:
+M8VEN uses two distinct verification concepts that must never be conflated:
 
-### Level A: Verified Publisher (Identity & Repository Control)
-- **What It Proves**: Confirms that the entity claiming the M8VEN listing is the authenticated owner or administrator of the associated GitHub repository.
-- **Evaluation Mechanism**: Completed via GitHub OAuth sign-in, repository ownership handshake, and placing the Verified Publisher badge in the repository's default branch.
-- **Scope**: Verifies identity and ownership only. It **does NOT** certify that the repository code is secure, bug-free, or behaviorally safe.
+### A. Verified Publisher (Repository Ownership & Identity)
+- **What It Confirms**: Proves that the account claiming the M8VEN listing controls the linked GitHub repository (`Pkiran2727/ollama-antigravity-local-ide`).
+- **How It Works**: Completed manually by the owner via M8VEN sign-in, claim verification, and placing the **exact badge code generated/supplied by M8VEN after claiming** into the repository's default (`main`) branch `README.md`.
+- **What It Does NOT Prove**: It does **not** verify behavioral safety of tools, runtime execution, or vulnerability-free code.
+- **Current Status**: **NOT YET CLAIMED / NOT APPROVED**. Do not invent or pre-approve a badge URL, and do not modify root `README.md` from `feature/agensi-local-diagnostics`.
 
-### Level B: MCP Tool Trust / Behavioral Verification (MT2)
-- **What It Proves**: Evaluates dynamic behavioral telemetry of an active MCP server—analyzing actual tool calls, process spawns, network sockets, and filesystem mutations under sandboxed execution.
-- **Current Status**: M8VEN documentation indicates MT2 is currently an invite-access / paid beta without a guaranteed SLA.
-- **Prerequisite**: Requires an actual standalone MCP server implementation. Because this repository is an IDE/client rather than a server, MT2 behavioral verification is not applicable at this time.
-
----
-
-## 3. Step-by-Step Publisher Claim Checklist (Manual Owner Actions)
-
-The repository owner must execute the following steps personally through a web browser:
-
-1. **Navigate to Existing Listing**:
-   Open [`https://m8ven.ai/mcp/pkiran2727/ollama-antigravity-local-ide-w9aehx`](https://m8ven.ai/mcp/pkiran2727/ollama-antigravity-local-ide-w9aehx).
-2. **Initiate Claim**:
-   Click the **"Claim this MCP"** button on the listing page.
-3. **Authenticate**:
-   Sign in with the GitHub account `Pkiran2727` that owns the repository.
-4. **Complete Publisher Profile**:
-   Confirm contact email, display name, and publisher details requested by M8VEN.
-5. **Obtain Badge Snippet**:
-   Copy the official Verified Publisher markdown badge generated by M8VEN.
-6. **Add Badge to Default (`main`) Branch**:
-   After the claim is approved, add the Verified Publisher badge to the root `README.md` on the **`main`** branch:
-   ```markdown
-   [![M8ven Verified](https://m8ven.ai/badge/mcp/pkiran2727-ollama-antigravity-local-ide-w9aehx?variant=verified)](https://m8ven.ai/mcp/pkiran2727-ollama-antigravity-local-ide-w9aehx?s=readme)
-   ```
-   *(Note: Do not commit this badge on feature branches; it must reside on the default branch for M8VEN's crawler).*
-7. **Verify Listing Status**:
-   Refresh the M8VEN listing page and confirm the status badge displays **Verified Publisher**.
+### B. M8VEN Tool Trust / Behavioral Verification (MT2)
+- **What It Evaluates**: Exercises an MCP server in a sandbox to produce per-tool behavioral verdicts (`ok`, `warning`, or `fail`) based on observed network hosts, file access, and spawned processes.
+- **Official Current MT2 Status (per `https://m8ven.ai/mt2`, checked 2026-12-01)**:
+  - **Public Beta / Waitlist**: M8VEN states **"MT2 is in public beta"** with **"No SLA yet"**.
+  - **Invite & Paid Access**: **"Access is by invite, and it is a paid service"**, opening in batches from a waitlist while M8VEN calibrates the sandbox and expands coverage.
+- **Applicability to This Repository**:
+  - This repository has **NOT** undergone or passed behavioral MCP Tool Trust verification.
+  - Because the repository is an IDE with an embedded MCP client rather than a standalone MCP server, behavioral MCP server verification (MT2) is not applicable unless a dedicated standalone MCP server is built separately in the future.
 
 ---
 
-## 4. Repository Security Preflight Audit (Read-Only Findings)
+## 3. Manual Publisher Claim Checklist (Owner Browser Actions)
 
-Before connecting live monitoring or publishing trust badges, the following repository findings require owner review and remediation:
+*(Note: When `https://m8ven.ai/mcp/pkiran2727/ollama-antigravity-local-ide-w9aehx` was checked unauthenticated on 2026-12-01, it returned HTTP 404. Verify the exact active listing URL inside your M8VEN account dashboard.)*
 
-### Finding 1: Hard-Coded Private LAN Endpoint in README
-- **Location**: `README.md` (Line 51):
-  ```text
-  - **Ollama Server Endpoint:** `http://192.168.1.34:11434`
-  ```
-- **Risk**: Exposes local network topology and internal subnet addressing.
-- **Recommendation**: Replace with generic loopback `http://127.0.0.1:11434` or a placeholder like `http://<YOUR_OLLAMA_HOST>:11434` on `main`.
-
-### Finding 2: Candidate Profile Data in Job Agent Fixture
-- **Location**: `agents/job-apply-agent/applicant_profile.json`
-- **Fields**: `"name": "Kiran Kumar"`, `"location": "Hyderabad, India"`, `"email": "kiran.ai.dev@example.com"`, `"phone": "+91 9876543210"`.
-- **Risk**: While the email and phone use RFC-compliant documentation domains (`example.com`) and standard dummy digits, real personal identifiers may trigger automated PII / privacy alerts during security scans.
-- **Recommendation**: Confirm all values are 100% synthetic or replace with fully fictional placeholders (e.g. `Jane Doe`, `applicant@example.org`).
-
-### Finding 3: Missing Root `LICENSE` File
-- **Status**: The repository root does not contain a dedicated `LICENSE` file, although root `package.json` specifies `"license": "MIT"` and the README describes the project as open source.
-- **Risk**: Ambiguous commercial and redistribution rights on third-party security catalogs.
-- **Recommendation**: The repository owner should explicitly add an official `LICENSE` file (such as MIT or Apache 2.0) directly to `main`.
+1. Sign in to M8VEN (`https://m8ven.ai`) with your GitHub account (`Pkiran2727`).
+2. Locate your listing in the M8VEN Trust Index / dashboard (or open the listing URL above once signed in).
+3. Select **Claim this MCP** and complete M8VEN's ownership and contact confirmation steps.
+4. Copy the **exact Verified Publisher badge snippet generated by M8VEN after your claim is approved** (do not use guessed badge URLs or the unclaimed score badge).
+5. On the **`main`** branch only (not on `feature/agensi-local-diagnostics`), add that exact M8VEN-generated badge to the root `README.md`.
+6. Confirm on your M8VEN listing page that the identity status displays **Verified Publisher**.
 
 ---
 
-## 5. M8VEN Connect Live (Optional Owner Action)
+## 4. Repository Security Preflight Findings (Owner Review Required)
 
-M8VEN provides an optional GitHub App integration to continuously monitor public repository updates and trigger automated re-indexing:
+A read-only audit of the default-branch repository identified three items for the owner to review and resolve on `main` before enabling live monitoring:
 
-### Recommended Onboarding Procedure:
-1. **Pre-requisite**: Resolve Findings 1, 2, and 3 on `main` before connecting.
-2. **Access Connect Live**: On the claimed M8VEN listing dashboard, select **"Connect GitHub"** / **"Connect Live"**.
-3. **Repository Permission Scoping**:
-   - In the GitHub App authorization dialog, choose **"Only select repositories"**.
-   - Select strictly `Pkiran2727/ollama-antigravity-local-ide`.
+1. **Private LAN Endpoint in Default-Branch Root Documentation**
+   - **Affected File**: `README.md` (server endpoint configuration line)
+   - **Field Category**: Internal private-network IPv4 address and port.
+   - **Action**: Replace with a generic loopback address or documented placeholder on `main` so internal LAN addressing is not exposed publicly.
+
+2. **Candidate Profile Fixture in Job-Apply Agent**
+   - **Affected File**: `agents/job-apply-agent/applicant_profile.json`
+   - **Field Categories**: Personal name, email address, phone number, geographic location, social/profile URLs, and career summary fields.
+   - **Action**: Owner must confirm that **100% of fields are synthetic test data** before connecting M8VEN Live. If any field reflects real personal information, sanitize it on `main` first.
+
+3. **Missing Root `LICENSE` File**
+   - **Affected Files**: Repository root (missing `LICENSE` file) vs. `package.json` (declares MIT license metadata) and `README.md` (describes the project as open source).
+   - **Action**: Choose and commit an explicit `LICENSE` file to `main` (or remove unsupported open-source claims).
+
+*(Per branch rules, none of these `main`-branch files were modified from `feature/agensi-local-diagnostics`, and no raw private values are repeated in this report.)*
+
+---
+
+## 5. Optional M8VEN Connect Live Onboarding (Owner-Authorized)
+
+Connecting M8VEN Live is **optional** and must only be performed personally by the repository owner after resolving Section 4 findings on `main`:
+
+1. Resolve the three security preflight findings on `main` first.
+2. Open your claimed M8VEN listing dashboard and choose **Connect GitHub** / **Connect Live**.
+3. In the GitHub App authorization screen:
+   - Select **"Only select repositories"** and choose strictly **`Pkiran2727/ollama-antigravity-local-ide`**.
    - **Never select "All repositories"**.
-4. **Permissions Audit**:
-   - Verify that requested permissions are strictly **Read-Only** (Contents: Read, Metadata: Read).
-   - If write, administration, or workflow permissions are requested, **abort immediately**.
-5. **Confirmation**:
-   Confirm the installation and verify in the M8VEN dashboard that live sync is active.
-6. **Revocation Notice**:
-   The owner can revoke this access at any time via GitHub Settings → Applications → Installed GitHub Apps.
+4. **Inspect the Actual Requested Permissions**:
+   - Carefully read every permission listed on the live GitHub App authorization prompt (do not assume permissions in advance).
+   - If the requested access (e.g. write, administration, or workflow scopes) is broader than you are comfortable granting, **stop and cancel** installation.
+5. Only if the requested scope matches your expectations, approve the installation.
+6. Understand that Live monitoring re-triggers indexing/verification on repository pushes, and can be revoked at any time via **GitHub Settings -> Applications -> Installed GitHub Apps**.

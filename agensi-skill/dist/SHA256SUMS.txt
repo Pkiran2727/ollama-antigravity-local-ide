@@ -1,2 +1,2 @@
-8a36dd5bd9c5276e657f80371c21a732580e80dca409bc30dca1c98f6384853f  mcp-config-static-validator.zip
-da76d56d9bb4c2734796efe2e7451c9697139b6588e8347fdc3b2ffd7f94b2e9  ollama-local-readiness-checker.zip
+193af825395cfb56b6b850062c55e111722eb25aa30d562472ee117e2c3e3458  mcp-config-static-validator.zip
+c462b2359d2d4ea2446642c64a93375c908a5bf7c9f4d43b817163d91f7a034a  ollama-local-readiness-checker.zip

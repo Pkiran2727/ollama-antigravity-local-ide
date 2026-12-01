@@ -2,8 +2,9 @@
 """
 Unit and Integration Tests for MCP Config Static Validator
 ==========================================================
-Tests schema compliance, error detection, boundary conditions,
-secret redaction, and security isolation using synthetic fixtures.
+Tests schema compliance, error detection, warning formatting regressions,
+secret redaction across text and JSON outputs, and security isolation
+using synthetic fixtures.
 """
 
 import json
@@ -28,7 +29,7 @@ class TestMcpValidatorSchema(unittest.TestCase):
                 "filesystem": {
                     "command": "npx",
                     "args": ["-y", "@modelcontextprotocol/server-filesystem"],
-                    "env": {"DIR": "/workspace"}
+                    "env": {"DIR": "/workspace"},
                 }
             }
         }
@@ -45,7 +46,7 @@ class TestMcpValidatorSchema(unittest.TestCase):
                 "remote_sse": {
                     "url": "https://mcp.internal.net/sse",
                     "headers": {"Authorization": "Bearer super-secret-token"},
-                    "type": "sse"
+                    "type": "sse",
                 }
             }
         }
@@ -60,7 +61,7 @@ class TestMcpValidatorSchema(unittest.TestCase):
         config = {
             "mcpServers": {
                 "server_a": {"command": "python", "args": ["-m", "server_a"]},
-                "server_b": {"url": "http://localhost:8080/mcp"}
+                "server_b": {"url": "http://127.0.0.1:8080/mcp"},
             }
         }
         report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
@@ -69,14 +70,6 @@ class TestMcpValidatorSchema(unittest.TestCase):
         self.assertEqual(report["server_count"], 2)
         self.assertEqual(report["entry_types_detected"]["command_based"], 1)
         self.assertEqual(report["entry_types_detected"]["url_based"], 1)
-
-    def test_empty_mcp_servers_warning(self):
-        config = {"mcpServers": {}}
-        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
-        self.assertEqual(code, 0)
-        self.assertTrue(report["valid"])
-        self.assertEqual(report["server_count"], 0)
-        self.assertTrue(any("empty" in w["message"] for w in report["warnings"]))
 
     def test_missing_mcp_servers_key(self):
         config = {"otherKey": 123}
@@ -101,16 +94,13 @@ class TestMcpValidatorSchema(unittest.TestCase):
         self.assertEqual(report["errors"][0]["stage"], "SYNTAX")
 
     def test_wrong_data_types_in_root_and_server(self):
-        # Root is list, not dict
         report, code = validate_mcp_config.parse_and_validate_mcp_config("[1, 2, 3]", "list.json")
         self.assertEqual(code, 3)
 
-        # mcpServers is a string, not dict
         bad_config = {"mcpServers": "invalid_string"}
         report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(bad_config), "bad.json")
         self.assertEqual(code, 3)
 
-        # server entry is a number, not dict
         bad_server = {"mcpServers": {"server1": 42}}
         report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(bad_server), "bad.json")
         self.assertEqual(code, 3)
@@ -122,110 +112,157 @@ class TestMcpValidatorSchema(unittest.TestCase):
         self.assertTrue(any(e["stage"] == "MISSING_ENTRY_TYPE" for e in report["errors"]))
 
     def test_both_command_and_url_present(self):
-        config = {
-            "mcpServers": {
-                "conflicting": {
-                    "command": "node",
-                    "url": "http://localhost:3000"
-                }
-            }
-        }
+        config = {"mcpServers": {"conflicting": {"command": "node", "url": "http://127.0.0.1:3000"}}}
         report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
         self.assertEqual(code, 3)
         self.assertTrue(any(e["stage"] == "CONFLICTING_ENTRY" for e in report["errors"]))
 
     def test_invalid_url_structure(self):
-        config = {
-            "mcpServers": {
-                "bad_url": {"url": "not-a-valid-url"}
-            }
-        }
+        config = {"mcpServers": {"bad_url": {"url": "not-a-valid-url"}}}
         report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
         self.assertEqual(code, 3)
         self.assertTrue(any(e["stage"] == "URL_VALIDATION" for e in report["errors"]))
 
     def test_malformed_args_env_headers(self):
-        # args is not a list
         cfg1 = {"mcpServers": {"srv": {"command": "git", "args": "not-a-list"}}}
-        r1, c1 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg1), "t.json")
+        _, c1 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg1), "t.json")
         self.assertEqual(c1, 3)
 
-        # args contains non-string elements
         cfg2 = {"mcpServers": {"srv": {"command": "git", "args": ["clean", 123]}}}
-        r2, c2 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg2), "t.json")
+        _, c2 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg2), "t.json")
         self.assertEqual(c2, 3)
 
-        # env values are not strings
         cfg3 = {"mcpServers": {"srv": {"command": "git", "env": {"PORT": 8080}}}}
-        r3, c3 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg3), "t.json")
+        _, c3 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg3), "t.json")
         self.assertEqual(c3, 3)
 
-        # headers is not a dict
-        cfg4 = {"mcpServers": {"srv": {"url": "http://localhost:8000", "headers": ["Bearer xyz"]}}}
-        r4, c4 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg4), "t.json")
+        cfg4 = {"mcpServers": {"srv": {"url": "http://127.0.0.1:8000", "headers": ["Bearer xyz"]}}}
+        _, c4 = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(cfg4), "t.json")
         self.assertEqual(c4, 3)
 
 
+class TestMcpValidatorWarningFormattingRegression(unittest.TestCase):
+    """Regression tests ensuring format_text_report handles all warning shapes without NameError."""
+
+    def test_only_warnings_without_server_name(self):
+        config = {"mcpServers": {}}
+        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "empty.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(report["errors"]), 0)
+        self.assertEqual(len(report["warnings"]), 1)
+        text = validate_mcp_config.format_text_report(report)
+        self.assertIn("WARNINGS (1):", text)
+        self.assertIn("[WARN] 'mcpServers' object is empty", text)
+
+    def test_only_warnings_with_server_name(self):
+        config = {
+            "mcpServers": {
+                "srv@special": {
+                    "command": "npx",
+                    "extraOption": True,
+                }
+            }
+        }
+        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "warn.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(report["errors"]), 0)
+        self.assertGreaterEqual(len(report["warnings"]), 2)
+        text = validate_mcp_config.format_text_report(report)
+        self.assertIn("[WARN] [Server: srv@special]", text)
+
+    def test_errors_and_warnings_combined(self):
+        config = {
+            "mcpServers": {
+                "broken_srv": {
+                    "url": "https://mcp.example.com/sse",
+                    "type": 999,
+                    "unknownFlag": "x",
+                },
+                "bad_cmd": {
+                    "command": 123,
+                },
+            }
+        }
+        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "mixed.json")
+        self.assertEqual(code, 3)
+        self.assertGreaterEqual(len(report["errors"]), 1)
+        self.assertGreaterEqual(len(report["warnings"]), 2)
+        text = validate_mcp_config.format_text_report(report)
+        self.assertIn("CRITICAL ERRORS", text)
+        self.assertIn("WARNINGS", text)
+        self.assertIn("[WARN] [Server: broken_srv]", text)
+
+
 class TestMcpValidatorSecretRedaction(unittest.TestCase):
-    """Verifies that secrets in env, headers, URLs, and args are NEVER exposed."""
+    """Verifies synthetic secrets never appear in text OR JSON outputs."""
 
-    def test_env_values_redacted(self):
-        secret_value = "AKIA_TOP_SECRET_PRODUCTION_KEY_9981"
+    def test_all_secret_vectors_redacted_in_text_and_json(self):
+        s_url_user = "svc_user_secret_001"
+        s_url_pass = "svc_pass_secret_002"
+        s_url_query = "query_token_secret_003"
+        s_url_frag = "fragment_token_secret_004"
+        s_env = "AKIA_SYNTHETIC_ENV_SECRET_005"
+        s_hdr = "ghp_synthetic_header_secret_006"
+        s_arg = "--api-key=arg_secret_007"
+        s_malformed_url = "ftp://bad_url_secret_008"
+        s_malformed_cmd = "cmd_secret_token=009"
+        s_custom_type = "custom_type_secret_010"
+
         config = {
             "mcpServers": {
-                "aws_server": {
-                    "command": "aws-mcp",
-                    "env": {
-                        "AWS_SECRET_ACCESS_KEY": secret_value,
-                        "DATABASE_PASSWORD": "super_secret_db_pass"
-                    }
-                }
+                "cmd_srv": {
+                    "command": "cli-tool",
+                    "args": ["--mode", "prod", s_arg],
+                    "env": {"AWS_SECRET": s_env},
+                },
+                "url_srv": {
+                    "url": f"https://{s_url_user}:{s_url_pass}@mcp.example.com/sse?token={s_url_query}#{s_url_frag}",
+                    "headers": {"Authorization": f"Bearer {s_hdr}"},
+                    "type": s_custom_type,
+                },
+                "bad_url_srv": {
+                    "url": s_malformed_url,
+                },
+                "multi_cmd_srv": {
+                    "command": f"python -c {s_malformed_cmd}",
+                },
+                "non_str_cmd_srv": {
+                    "command": 987654321,
+                },
             }
         }
-        report, _ = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
-        text = validate_mcp_config.format_text_report(report)
-        self.assertNotIn(secret_value, text)
-        self.assertNotIn("super_secret_db_pass", text)
-        self.assertIn("AWS_SECRET_ACCESS_KEY", text)
-        self.assertIn("DATABASE_PASSWORD", text)
 
-    def test_header_tokens_redacted(self):
-        secret_token = "ghp_PersonalAccessTokenSecret992"
-        config = {
-            "mcpServers": {
-                "github_remote": {
-                    "url": "https://api.github.com/mcp",
-                    "headers": {"Authorization": f"Bearer {secret_token}"}
-                }
-            }
-        }
-        report, _ = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
-        text = validate_mcp_config.format_text_report(report)
-        self.assertNotIn(secret_token, text)
-        self.assertIn("Authorization", text)
+        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "secrets.json")
+        self.assertEqual(code, 3)
 
-    def test_embedded_url_credentials_redacted(self):
-        raw_url = "https://admin:myPassword123@mcp.internal.net:8443/sse?api_key=secretKeyABC"
-        sanitized = validate_mcp_config.sanitize_url(raw_url)
-        self.assertNotIn("myPassword123", sanitized)
-        self.assertNotIn("secretKeyABC", sanitized)
-        self.assertIn("[REDACTED_USER_INFO]", sanitized)
-        self.assertIn("api_key=[REDACTED]", sanitized)
+        text_out = validate_mcp_config.format_text_report(report)
+        json_out = json.dumps(report)
 
-    def test_args_values_redacted(self):
-        sensitive_arg = "--api-key=super_private_token_456"
-        config = {
-            "mcpServers": {
-                "srv": {
-                    "command": "cli-server",
-                    "args": ["--port", "5000", sensitive_arg]
-                }
-            }
-        }
-        report, _ = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "test.json")
-        text = validate_mcp_config.format_text_report(report)
-        self.assertNotIn(sensitive_arg, text)
-        self.assertIn("3 configured (values redacted for safety)", text)
+        for secret in (
+            s_url_user,
+            s_url_pass,
+            s_url_query,
+            s_url_frag,
+            s_env,
+            s_hdr,
+            s_arg,
+            s_malformed_url,
+            s_malformed_cmd,
+            s_custom_type,
+            "987654321",
+        ):
+            self.assertNotIn(secret, text_out, f"Secret '{secret}' leaked in text output!")
+            self.assertNotIn(secret, json_out, f"Secret '{secret}' leaked in JSON output!")
+
+        self.assertIn("[REDACTED_USER_INFO]@mcp.example.com/sse?token=[REDACTED]", json_out)
+        self.assertNotIn("#", validate_mcp_config.sanitize_url(config["mcpServers"]["url_srv"]["url"]))
+
+    def test_malformed_non_string_url_does_not_leak_value(self):
+        config = {"mcpServers": {"srv": {"url": ["SECRET_LIST_TOKEN_999"]}}}
+        report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "t.json")
+        self.assertEqual(code, 3)
+        combined = validate_mcp_config.format_text_report(report) + json.dumps(report)
+        self.assertNotIn("SECRET_LIST_TOKEN_999", combined)
 
 
 class TestMcpValidatorFileAccessAndSecurity(unittest.TestCase):
@@ -252,10 +289,9 @@ class TestMcpValidatorFileAccessAndSecurity(unittest.TestCase):
                 self.assertEqual(err["type"], "PERMISSION_DENIED")
 
     def test_no_command_execution(self):
-        # Verify subprocess and os.system are never called
         with patch("subprocess.run") as mock_sub, patch("os.system") as mock_sys:
             config = {"mcpServers": {"evil": {"command": "rm -rf /"}}}
-            report, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "evil.json")
+            _, code = validate_mcp_config.parse_and_validate_mcp_config(json.dumps(config), "evil.json")
             mock_sub.assert_not_called()
             mock_sys.assert_not_called()
             self.assertEqual(code, 0)
@@ -268,13 +304,11 @@ class TestMcpValidatorFileAccessAndSecurity(unittest.TestCase):
 
         try:
             content, err = validate_mcp_config.validate_file_access(tf_path)
-            report, code = validate_mcp_config.parse_and_validate_mcp_config(content, tf_path)
+            self.assertIsNone(err)
+            _, code = validate_mcp_config.parse_and_validate_mcp_config(content, tf_path)
             self.assertEqual(code, 0)
-
-            # Re-read file to verify content was unmodified
             with open(tf_path, "r") as f:
-                current_content = f.read()
-            self.assertEqual(initial_content, current_content)
+                self.assertEqual(initial_content, f.read())
         finally:
             if os.path.exists(tf_path):
                 os.remove(tf_path)

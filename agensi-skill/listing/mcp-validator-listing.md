@@ -1,122 +1,95 @@
 # Agensi Marketplace Listing: MCP Config Static Validator
 
-## 1. Product Name (Max 60 Characters)
-`MCP Config Static Validator`
-*(27 characters)*
+## 1. Product Name
+MCP Config Static Validator
 
 ## 2. Summary (Max 300 Characters)
-Validates the syntax and structural schema of Model Context Protocol (MCP) configuration files. Catches missing fields, type errors, and format issues with automated secret redaction and zero command execution.
-*(216 characters)*
-
----
+Validates the JSON syntax and structural schema of a single user-authorized Model Context Protocol (MCP) configuration file. Catches missing fields, type errors, and conflicting entries with automatic secret redaction and zero command execution.
 
 ## 3. Full Markdown Description
-The **MCP Config Static Validator** is a dedicated static analysis tool for developers and autonomous agents configuring Model Context Protocol (MCP) integrations. Adding new tool servers to your IDE often involves manual JSON configuration that can fail due to subtle syntax mistakes, missing commands, invalid URLs, or improperly formatted environment variables.
+The **MCP Config Static Validator** is a dedicated static analysis skill for developers and AI agents configuring Model Context Protocol (MCP) integrations. Manual edits to JSON MCP configs often fail due to subtle syntax errors, missing required keys, invalid URLs, conflicting server definitions, or malformed environment maps.
 
-This skill provides an automated, non-destructive audit of a single MCP configuration file explicitly designated by the user. It identifies schema errors, detects conflicting definitions, and validates entry structures while enforcing strict redaction so that sensitive tokens, keys, and credentials are never exposed in reports or logs.
-
----
+This skill performs a non-destructive, read-only audit of **one single configuration file** explicitly authorized by you. It identifies syntax and schema issues while strictly redacting environment variable values, HTTP header tokens, URL credentials, query tokens, URL fragments, and command arguments so sensitive values are never exposed in reports.
 
 ## 4. What It Does
-- **Strict JSON Syntax Check**: Pinpoints exact line and column numbers for syntax violations like trailing commas or unescaped characters.
-- **Root Schema Validation**: Confirms the required `mcpServers` object format and detects unsupported vendor-specific roots.
-- **Server Entry Audit**: Validates command-based (stdio) and URL-based (remote/SSE) server configurations.
-- **Type Checking**: Flags invalid types in commands, arguments, environment variable values, and HTTP headers.
-- **Conflicting Entry Detection**: Prevents ambiguous definitions containing both `command` and `url`.
-- **Automatic Secret Redaction**: Obfuscates sensitive values in environment variables, headers, URLs, and CLI arguments.
-
----
+- **Strict JSON Syntax Check**: Reports exact line and column numbers for syntax errors such as trailing commas or unclosed brackets.
+- **Root Schema Validation**: Verifies the standard `mcpServers` object structure and identifies unsupported vendor-specific root keys.
+- **Server Entry Audit**: Validates both command-based (stdio) and URL-based (HTTP/HTTPS remote) server definitions.
+- **Type & Conflict Detection**: Catches non-string commands, non-array or non-string `args`, non-string `env` or `headers` values, invalid URLs, and entries defining both `command` and `url`.
+- **Automatic Secret Redaction**: Redacts sensitive values across `env`, `headers`, URL userinfo, query parameters, URL fragments, CLI arguments, and malformed fields.
 
 ## 5. How It Works
-1. The user explicitly provides and authorizes a single configuration file path to audit.
+1. You explicitly authorize one specific MCP JSON configuration file path to audit.
 2. The agent retrieves the bundled standalone script `scripts/validate_mcp_config.py` and writes it to a temporary file.
-3. The script reads the authorized file in read-only mode, performs strict JSON parsing, and walks the `mcpServers` schema.
-4. It sanitizes all embedded secrets, builds a structured audit summary, and returns actionable recommendations with standard exit codes.
+3. The script opens only that authorized file in read-only mode, parses JSON strictly, and validates the `mcpServers` structure.
+4. It sanitizes all sensitive values and outputs a structured text or JSON audit report with documented exit codes.
 5. The temporary script is deleted immediately after execution completes.
 
----
-
 ## 6. What It Does NOT Do
-- **Zero Command Execution**: Never executes commands (e.g. `npx`, `python`, `docker`) specified in configurations.
-- **Zero Network Transmission**: Never pings remote endpoints or connects to MCP servers.
-- **No Directory Scanning**: Does not search your home folder or scan adjacent project files.
-- **No File Modifications**: Opens files strictly in read-only mode (`r`); never alters or deletes configurations.
-- **No Environment Harvesting**: Does not read system environment variables or scrape credentials.
-
----
+- **Zero Command Execution**: Never executes commands (`npx`, `python`, `docker`, etc.) listed inside the configuration.
+- **Zero Network Transmission**: Never pings remote URLs, connects to MCP servers, or sends configuration data externally.
+- **No Directory Scanning**: Never scans folders, searches your home directory, or inspects other files.
+- **No Automatic File Modification**: Opens the authorized file read-only; never edits, auto-repairs, or deletes files.
+- **No Environment Harvesting**: Does not read host environment variables.
+- **No Runtime Server Verification**: Does not guarantee that a server binary is installed or will start successfully at runtime.
 
 ## 7. Compatibility Requirements
-- **Python**: Python 3.8 or later (Standard library only; zero external pip dependencies).
-- **Operating Systems**: Linux, macOS, Windows (cross-platform).
-- **Target Files**: Standard UTF-8 encoded JSON files containing MCP configurations.
-
----
+- **Python**: Python 3.8 or later (Python standard library only; zero external dependencies).
+- **Operating Systems**: Tested on Linux; compatible with Python 3.8+ environments.
+- **Target Format**: UTF-8 encoded JSON files using the standard `mcpServers` configuration structure.
 
 ## 8. Permissions & Safety Disclosures
-- **Local File Read Access**: Required exclusively for the **single file** explicitly authorized by the buyer.
-- **Network Access**: **NONE**. The script has zero network capabilities.
-- **Command Execution**: **NONE**. Configured commands are never executed.
-
----
+- **Local File Read Access**: Reads strictly the **one single file** explicitly authorized by the buyer, opened in read-only mode.
+- **Network Access**: **NONE**. Zero HTTP or socket libraries are imported.
+- **Command Execution**: **NONE**. Configured server commands are treated strictly as untrusted text data.
 
 ## 9. Use Cases
-- Pre-flight auditing of MCP configuration files before launching AI IDEs or clients.
-- Detecting JSON syntax errors and malformed server definitions safely.
-- Sanitizing configuration reports for CI/CD or logging without exposing secrets.
-
----
+- Pre-flight validation of an MCP configuration JSON file before loading it into an AI IDE or client.
+- Pinpointing exact line/column JSON syntax mistakes and schema type mismatches.
+- Generating sanitized validation summaries without leaking API keys, tokens, or credentials.
 
 ## 10. Categories (Max 3)
 1. Developer Tools
 2. Code Quality & Linters
-3. Agent Operations & MCP
-
----
+3. Security & Auditing
 
 ## 11. Search Tags & Keywords
-- **Tags**: `mcp`, `model-context-protocol`, `linter`, `validator`, `static-analysis`, `security`, `config-audit`
-- **Keywords**: `mcp config`, `mcpServers`, `schema validation`, `secret redaction`, `stdio mcp`, `sse mcp`
-
----
+- **Tags**: `mcp`, `model-context-protocol`, `validator`, `linter`, `static-analysis`, `secret-redaction`
+- **Keywords**: `mcp config`, `mcpServers`, `json schema`, `static validator`, `stdio`, `sse`
 
 ## 12. Limitations
-- Static analysis validates JSON syntax and schema compliance only.
-- Does not test runtime server startup, binary installation status, or tool functionality.
-- Does not test network reachability of remote MCP endpoints.
-
----
+- Validates static JSON syntax and documented `mcpServers` schema rules only.
+- Does not verify whether configured binaries exist on disk, whether remote endpoints are online, or whether MCP tools are safe at runtime.
+- Alternative vendor-specific root keys (such as `servers` or `contextServers`) are reported as unsupported rather than guessed.
 
 ## 13. Frequently Asked Questions (FAQ)
 
-**Q: Does this validator verify that the MCP server will start successfully?**
-A: No. This is a static schema analyzer. It confirms the configuration structure is correct, but does not launch background processes or check if binaries are installed on your machine.
+**Q: Does this validator test whether my MCP server actually starts and works?**
+A: No. It performs static JSON and schema validation only. It never launches commands or opens network connections to servers.
 
-**Q: Are my API tokens or passwords safe?**
-A: Yes. All environment variable values, header tokens, URL passwords, and command flags are automatically masked with `[REDACTED]`.
+**Q: Are my API tokens, passwords, and environment values protected?**
+A: Yes. Environment variable values, header values, URL userinfo/queries, URL fragments, command argument arrays, and malformed field values are redacted from both human-readable and JSON reports.
 
-**Q: Can this tool fix my configuration file automatically?**
-A: No. To protect your files from unintended corruption, this tool never writes to your disk. It provides clear, safe remediation steps for you or your agent to review.
-
----
+**Q: Will this skill modify or automatically fix my configuration file?**
+A: No. It opens only your authorized file in read-only mode and reports the manual changes needed.
 
 ## 14. Demonstration Request & Output
-*(Data source: Synthetic multi-server MCP configuration fixture, 1,320 characters)*
+*(Output generated directly by running `validate_mcp_config.py` against a synthetic multi-server MCP configuration fixture containing embedded test tokens.)*
 
-### User Request:
-> "Can you validate my new MCP config file at `/home/user/project/mcp_config.json` before I launch my IDE?"
+### Demonstration Request:
+> "Please validate my MCP configuration file at `/home/developer/project/mcp_config.json` before I load it into my IDE."
 
-### Sanitized Diagnostic Result:
+### Demonstration Output (Fixture-Generated):
 ```text
 =================================================================
         MCP CONFIG STATIC VALIDATOR — AUDIT REPORT
 =================================================================
-Configuration File : /home/user/project/mcp_config.json
+Configuration File : /home/developer/project/mcp_config.json
 JSON Syntax Valid  : YES
 Overall Valid      : YES
 Configured Servers : 3
 Entry Types        : 2 Command-based, 1 URL-based
 -----------------------------------------------------------------
-Server Entries Audited:
   • [VALID] filesystem (Type: COMMAND_STDIO)
       - Command configured: 'npx'
       - Arguments: 3 configured (values redacted for safety)
@@ -126,11 +99,10 @@ Server Entries Audited:
       - Arguments: 2 configured (values redacted for safety)
       - Environment variables: 1 key(s): ['GIT_CONFIG'] (values redacted)
   • [VALID] remote_docs (Type: URL_REMOTE)
-      - Target URL: https://docs.internal.company.com/sse
+      - Target URL: https://docs.example.com/sse?token=[REDACTED]
       - HTTP headers: 1 declared: ['Authorization'] (values redacted)
       - Remote transport type: 'sse'
 -----------------------------------------------------------------
-Safe Recommendations:
   > Configuration is statically valid. Safe to use with MCP-compatible clients.
 -----------------------------------------------------------------
 Static Analysis Limitations:
@@ -139,10 +111,3 @@ Static Analysis Limitations:
   * It does NOT test remote network connectivity or audit tool security implementations.
 =================================================================
 ```
-
----
-
-## Internal Creator Notes (Not for Marketplace Description)
-- **Recommended Listing Price**: **$5.00 (One-time payment)**. No recurring subscription.
-- **Packaging**: Single ZIP package `mcp-config-static-validator.zip` containing `SKILL.md`, `README.md`, and `scripts/validate_mcp_config.py`.
-- **Payment Method Requirement**: $5.00 qualifies for buyer card or account balance payment. Net payout is 70% ($3.50 net before VAT/processing).

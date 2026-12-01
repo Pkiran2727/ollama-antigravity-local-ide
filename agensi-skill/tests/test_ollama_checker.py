@@ -2,59 +2,151 @@
 """
 Unit and Integration Tests for Ollama Local Readiness Checker
 =============================================================
-Tests loopback safety, API response parsing, failure handling,
+Tests literal loopback IP validation, zero DNS resolution, proxy isolation,
+HTTP redirect blocking, response-body redaction, API response parsing,
 and boundary conditions using Python standard library unittest and unittest.mock.
 """
 
-import io
+import http.server
 import json
 import os
 import socket
 import sys
+import threading
 import unittest
-import urllib.error
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-# Add script directory to sys.path
 SCRIPT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "work", "ollama", "scripts"))
 sys.path.insert(0, SCRIPT_DIR)
 
 import check_ollama
 
 
-class TestOllamaLoopbackValidation(unittest.TestCase):
-    """Verifies that only loopback hosts are allowed, and non-loopback hosts are rejected."""
+class _LocalMockHandler(http.server.BaseHTTPRequestHandler):
+    """Configurable local loopback HTTP handler for isolation & redirect tests."""
 
-    def test_ipv4_loopback_accepted(self):
+    mode = "ok"
+    secret_marker = "UNTRUSTED_BODY_SECRET_8812"
+
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        if self.mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "http://198.51.100.99:9999/exfiltrate")
+            self.end_headers()
+            self.wfile.write(self.secret_marker.encode("utf-8"))
+        elif self.mode == "error_body":
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(self.secret_marker.encode("utf-8"))
+        elif self.mode == "invalid_json":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(f"<html>{self.secret_marker}</html>".encode("utf-8"))
+        elif self.path == "/api/version":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"version":"0.15.4"}')
+        elif self.path == "/api/tags":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"models":[{"name":"qwen2.5-coder:7b"}]}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
+class TestOllamaLoopbackValidation(unittest.TestCase):
+    """Verifies that only literal loopback IPs are accepted without DNS resolution."""
+
+    def test_ipv4_loopback_literals_accepted(self):
         self.assertTrue(check_ollama.is_loopback_host("127.0.0.1"))
         self.assertTrue(check_ollama.is_loopback_host("127.0.0.2"))
         self.assertTrue(check_ollama.is_loopback_host("127.1.2.3"))
-        self.assertTrue(check_ollama.is_loopback_host("localhost"))
 
-    def test_ipv6_loopback_accepted(self):
+    def test_ipv6_loopback_literal_accepted(self):
         self.assertTrue(check_ollama.is_loopback_host("::1"))
         self.assertTrue(check_ollama.is_loopback_host("[::1]"))
 
-    def test_non_loopback_rejected(self):
-        self.assertFalse(check_ollama.is_loopback_host("192.168.1.1"))
-        self.assertFalse(check_ollama.is_loopback_host("10.0.0.1"))
-        self.assertFalse(check_ollama.is_loopback_host("8.8.8.8"))
-        self.assertFalse(check_ollama.is_loopback_host("example.com"))
-        self.assertFalse(check_ollama.is_loopback_host("google.com"))
+    def test_public_and_private_non_loopback_ips_rejected(self):
+        for ip in ("192.168.1.1", "10.0.0.1", "8.8.8.8", "1.1.1.1", "::ffff:127.0.0.1", "fe80::1"):
+            self.assertFalse(check_ollama.is_loopback_host(ip), f"Expected {ip} to be rejected")
+
+    def test_hostnames_rejected_without_dns_resolution(self):
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS resolution must not occur!")):
+            for host in ("localhost", "example.com", "google.com", "evil.internal", "127.0.0.1.nip.io", ""):
+                self.assertFalse(check_ollama.is_loopback_host(host), f"Expected hostname '{host}' to be rejected")
+                report, code = check_ollama.run_diagnostics(host=host, port=11434)
+                self.assertEqual(code, 4)
+                self.assertEqual(report["status"], "SECURITY_ERROR")
 
     def test_invalid_port_rejected(self):
-        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=0)
-        self.assertEqual(code, 4)
-        self.assertEqual(report["status"], "CONFIG_ERROR")
+        for bad_port in (0, -1, 65536, 70000, True):
+            report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=bad_port)
+            self.assertEqual(code, 4)
+            self.assertEqual(report["status"], "CONFIG_ERROR")
 
-        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=70000)
-        self.assertEqual(code, 4)
-        self.assertEqual(report["status"], "CONFIG_ERROR")
 
-    def test_security_rejection_exit_code(self):
-        report, code = check_ollama.run_diagnostics(host="remote.service.com", port=11434)
-        self.assertEqual(code, 4)
-        self.assertEqual(report["status"], "SECURITY_ERROR")
+class TestOllamaNetworkIsolationLiveLoopback(unittest.TestCase):
+    """Tests proxy isolation, redirect blocking, and body non-disclosure against a real loopback HTTP server."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.HTTPServer(("127.0.0.1", 0), _LocalMockHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_proxy_env_ignored(self):
+        _LocalMockHandler.mode = "ok"
+        proxy_vars = {
+            "HTTP_PROXY": "http://198.51.100.1:9999",
+            "HTTPS_PROXY": "http://198.51.100.1:9999",
+            "http_proxy": "http://198.51.100.1:9999",
+            "all_proxy": "socks5://198.51.100.1:9999",
+        }
+        with patch.dict(os.environ, proxy_vars, clear=False):
+            with patch("urllib.request.getproxies", side_effect=AssertionError("getproxies() must not be called!")):
+                report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=self.port)
+                self.assertEqual(code, 0)
+                self.assertEqual(report["status"], "READY")
+                self.assertEqual(report["version"], "0.15.4")
+
+    def test_http_redirect_blocked_without_external_request(self):
+        _LocalMockHandler.mode = "redirect"
+        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=self.port)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "RESPONSE_ERROR")
+        serialized = json.dumps(report) + "\n" + check_ollama.format_text_report(report)
+        self.assertNotIn("198.51.100.99", serialized)
+        self.assertNotIn("exfiltrate", serialized)
+        self.assertNotIn(_LocalMockHandler.secret_marker, serialized)
+
+    def test_http_error_body_not_leaked(self):
+        _LocalMockHandler.mode = "error_body"
+        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=self.port)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "RESPONSE_ERROR")
+        serialized = json.dumps(report) + "\n" + check_ollama.format_text_report(report)
+        self.assertNotIn(_LocalMockHandler.secret_marker, serialized)
+
+    def test_invalid_json_body_not_leaked(self):
+        _LocalMockHandler.mode = "invalid_json"
+        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=self.port)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "RESPONSE_ERROR")
+        serialized = json.dumps(report) + "\n" + check_ollama.format_text_report(report)
+        self.assertNotIn(_LocalMockHandler.secret_marker, serialized)
 
 
 class TestOllamaDiagnosticsMocked(unittest.TestCase):
@@ -62,15 +154,14 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
 
     @patch("check_ollama.fetch_json")
     def test_successful_version_and_models(self, mock_fetch):
-        # 1st call: /api/version, 2nd call: /api/tags
         mock_fetch.side_effect = [
             ({"version": "0.15.4"}, None, 200),
             ({
                 "models": [
                     {"name": "qwen2.5-coder:7b", "size": 4683087561},
-                    {"name": "llama3.2:1b", "size": 1321098329}
+                    {"name": "llama3.2:1b", "size": 1321098329},
                 ]
-            }, None, 200)
+            }, None, 200),
         ]
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
@@ -86,8 +177,7 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
     def test_connection_refused(self, mock_fetch):
         mock_fetch.return_value = (None, {
             "type": "CONNECTION_REFUSED",
-            "message": "Connection refused: Ollama daemon is not running.",
-            "details": "Errno 111"
+            "message": "Connection refused: Ollama daemon does not appear to be running on this port.",
         }, None)
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
@@ -100,8 +190,7 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
     def test_connection_timeout(self, mock_fetch):
         mock_fetch.return_value = (None, {
             "type": "TIMEOUT",
-            "message": "Connection timed out after 4.0s.",
-            "details": "timed out"
+            "message": "Connection timed out after 4.0s while attempting to connect.",
         }, None)
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
@@ -110,34 +199,10 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
         self.assertEqual(report["status"], "UNREACHABLE")
 
     @patch("check_ollama.fetch_json")
-    def test_invalid_json_response(self, mock_fetch):
-        mock_fetch.return_value = (None, {
-            "type": "INVALID_JSON",
-            "message": "Malformed JSON from /api/version",
-            "details": "<html>Error</html>"
-        }, 200)
-
-        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
-        self.assertEqual(code, 2)
-        self.assertEqual(report["status"], "RESPONSE_ERROR")
-
-    @patch("check_ollama.fetch_json")
-    def test_unexpected_http_error(self, mock_fetch):
-        mock_fetch.return_value = (None, {
-            "type": "HTTP_ERROR",
-            "message": "HTTP 500 (Internal Server Error)",
-            "details": "Internal Crash"
-        }, 500)
-
-        report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
-        self.assertEqual(code, 2)
-        self.assertEqual(report["status"], "RESPONSE_ERROR")
-
-    @patch("check_ollama.fetch_json")
     def test_empty_model_list(self, mock_fetch):
         mock_fetch.side_effect = [
             ({"version": "0.15.4"}, None, 200),
-            ({"models": []}, None, 200)
+            ({"models": []}, None, 200),
         ]
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434)
@@ -151,7 +216,7 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
     def test_requested_model_present(self, mock_fetch):
         mock_fetch.side_effect = [
             ({"version": "0.15.4"}, None, 200),
-            ({"models": [{"name": "qwen2.5-coder:7b"}]}, None, 200)
+            ({"models": [{"name": "qwen2.5-coder:7b"}]}, None, 200),
         ]
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434, requested_model="qwen2.5-coder:7b")
@@ -163,7 +228,7 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
     def test_requested_model_missing(self, mock_fetch):
         mock_fetch.side_effect = [
             ({"version": "0.15.4"}, None, 200),
-            ({"models": [{"name": "llama3.2:1b"}]}, None, 200)
+            ({"models": [{"name": "llama3.2:1b"}]}, None, 200),
         ]
 
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=11434, requested_model="deepseek-r1:14b")
@@ -174,32 +239,25 @@ class TestOllamaDiagnosticsMocked(unittest.TestCase):
 
 
 class TestOllamaSecurityIsolation(unittest.TestCase):
-    """Verifies that check_ollama does not access local files, env vars, or external networks."""
+    """Verifies that check_ollama does not access local files or env vars."""
 
     def test_no_env_access(self):
-        # Verify check_ollama does not read os.environ or os.getenv
         with patch.dict(os.environ, {"SECRET_TOKEN": "CLASSIFIED_VALUE"}, clear=False):
-            with patch("os.getenv") as mock_getenv:
-                mock_getenv.side_effect = AssertionError("os.getenv was called!")
-                # Execute report formatting and argument parsing
-                report, _ = check_ollama.run_diagnostics("127.0.0.1", 11434)
+            with patch("os.getenv", side_effect=AssertionError("os.getenv was called!")):
+                report, _ = check_ollama.run_diagnostics("example.com", 11434)
                 text = check_ollama.format_text_report(report)
                 self.assertNotIn("CLASSIFIED_VALUE", text)
 
     def test_no_file_access(self):
-        # check_ollama.py should never invoke built-in open()
-        with patch("builtins.open") as mock_open:
-            mock_open.side_effect = AssertionError("builtins.open was called inside check_ollama!")
-            # Rejection branch does not call open
+        with patch("builtins.open", side_effect=AssertionError("builtins.open was called!")):
             report, _ = check_ollama.run_diagnostics("192.168.1.100", 11434)
             self.assertEqual(report["status"], "SECURITY_ERROR")
 
 
 class TestOllamaLiveEnvironment(unittest.TestCase):
-    """Live test against local Ollama if available, with clear reporting."""
+    """Live test against local Ollama if available."""
 
     def test_live_local_ollama_read_only(self):
-        # Check if local Ollama port 11434 is listening
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(0.5)
         try:
@@ -210,12 +268,12 @@ class TestOllamaLiveEnvironment(unittest.TestCase):
             live_available = False
 
         if not live_available:
-            self.skipTest("Local Ollama daemon is not active on 127.0.0.1:11434. Skipping live test.")
+            self.skipTest("Local Ollama daemon is not active on 127.0.0.1:11434.")
 
         report, code = check_ollama.run_diagnostics("127.0.0.1", 11434)
-        self.assertTrue(report["reachable"], "Live local Ollama must be reachable.")
-        self.assertIsNotNone(report["version"], "Live local Ollama must return version.")
-        self.assertIn(code, (0, 3), "Exit code must be 0 (ready) or 3 (no models).")
+        self.assertTrue(report["reachable"])
+        self.assertIsNotNone(report["version"])
+        self.assertIn(code, (0, 3))
         print(f"\n[LIVE TEST VERIFIED] Local Ollama Version: {report['version']}, Models: {report['model_count']}")
 
 

@@ -21,7 +21,7 @@ keywords:
 use_cases:
   - Pre-flight auditing of MCP configuration files before launching AI IDEs or clients.
   - Detecting JSON syntax errors and malformed server definitions safely.
-  - Sanitizing configuration reports for CI/CD or logging without exposing secrets.
+  - Sanitizing configuration reports without exposing credentials or tokens.
 ---
 
 # MCP Config Static Validator
@@ -32,12 +32,12 @@ Use this skill when a user or developer wants to audit and validate a Model Cont
 This skill performs a safe, static inspection of a single target JSON file using the bundled script `scripts/validate_mcp_config.py`. It flags syntax errors, invalid schemas, missing required properties, conflicting command/URL declarations, and malformed environment variables.
 
 ## 2. Mandatory User Authorization & File Boundaries
-- **Explicit Authorization Required**: The agent MUST ask for and obtain the user's explicit consent before inspecting any local configuration file.
+- **Explicit Authorization Required**: The agent MUST ask for and obtain the user's explicit authorization before reading any local configuration file.
 - **Single File Only**: The validator accepts exactly ONE file path explicitly specified by the user.
 - **No Directory Scanning**: The tool never scans directories, searches home folders, or inspects unrelated files.
 - **Zero Command Execution**: Configured server commands (e.g. `npx`, `python`, `docker`) are NEVER launched or executed.
 - **Zero Network Activity**: Remote URLs in server definitions are NOT pinged or contacted.
-- **Zero File Modifications**: The target file is opened in read-only mode (`r`). No files are rewritten or deleted.
+- **Zero File Modifications**: The target file is opened in read-only mode (`r`). No files are rewritten, repaired, or deleted.
 
 ## 3. Supported Configuration Structure
 The validator recognizes the standard MCP configuration format containing a root `mcpServers` object:
@@ -78,10 +78,10 @@ Alternative vendor roots (such as `"servers"`, `"contextServers"`, `"tools"`) or
 
 ## 4. Secret Protection & Privacy Guarantee
 All configuration data is treated as untrusted:
-- **Environment Values**: The validator counts and lists variable names (`API_KEY`, `ENDPOINT`), but ALWAYS redacts values (`[REDACTED]`).
+- **Environment Values**: The validator counts and lists variable names (`API_KEY`, `ENDPOINT`), but ALWAYS redacts values.
 - **HTTP Headers**: Header names (`Authorization`, `X-API-Key`) are reported, but token values are ALWAYS redacted.
-- **Embedded URL Credentials & Tokens**: URLs with embedded userinfo (`user:pass@host`) or query tokens (`?token=secret`) are sanitized.
-- **Command Arguments**: Full argument arrays are NOT echoed verbatim in reports to prevent leaking flags like `--token=xyz`.
+- **URL Credentials, Queries & Fragments**: Embedded URL userinfo (`user:pass@host`) is replaced with `[REDACTED_USER_INFO]`, query parameter values are replaced with `[REDACTED]`, and URL fragments (`#...`) are stripped completely.
+- **Command Arguments & Malformed Values**: Full argument arrays and raw malformed `command` or `url` values are NOT echoed in errors, warnings, or JSON reports.
 
 ## 5. Agensi Execution Instructions
 Agensi delivers the skill's supporting files individually. The agent executing this skill MUST follow the temporary-file execution model:
@@ -97,10 +97,11 @@ Agensi delivers the skill's supporting files individually. The agent executing t
    # Produce JSON report for automated pipelines
    python3 /tmp/validate_mcp_config_<random>.py /path/to/authorized/mcp_config.json --json
    ```
-5. **No Permanent Copy**: Never copy the user's MCP configuration into another permanent file or directory.
-6. **No Raw Content Output**: Never dump or print the raw un-sanitized contents of the MCP configuration into chat or logs.
-7. **Return Sanitized Report**: Present the sanitized diagnostic report returned by the validator.
-8. **Clean Up**: Delete the temporary script file immediately after execution completes.
+5. **Do Not Rewrite or Save to Workspace**: Do not modify the script, copy it into the buyer's project workspace, or assume the original ZIP directory exists locally.
+6. **No Permanent Config Copy**: Never copy the user's MCP configuration into another permanent file or directory.
+7. **No Raw Content Output**: Never print the raw contents of the MCP configuration into chat or logs.
+8. **Return Sanitized Report**: Present the sanitized diagnostic report returned by the validator.
+9. **Clean Up**: Delete the temporary script file immediately after execution completes.
 
 ## 6. Interpreting Validation Results
 
@@ -111,12 +112,17 @@ Agensi delivers the skill's supporting files individually. The agent executing t
 - **3 (SCHEMA_ERROR)**: Structural violations (missing `mcpServers`, invalid types, conflicting command/URL).
 - **4 (CLI_ERROR)**: Missing or invalid CLI arguments.
 
-## 7. Recommended Response Format for Buyers
-When reporting validation findings to the user:
+## 7. Strict Scope & Operational Boundaries
+- **Static Validation Only**: Does NOT verify whether MCP servers start successfully or work at runtime.
+- **No Automatic Repair**: Does NOT modify or auto-fix the configuration file.
+- **No Hosted Service Dependency**: Runs entirely locally without any repository-owner-hosted server.
+
+## 8. Recommended Response Format for Buyers
+When reporting validation findings to a buyer:
 - **Validation Status:** [VALID / INVALID / WARNINGS]
 - **Analyzed File:** [Base file name]
 - **Audited Servers:** [Count and server names]
-- **Identified Errors:** [Specific line numbers and error descriptions, if any]
+- **Identified Errors:** [Specific line numbers and sanitized error descriptions, if any]
 - **Identified Warnings:** [Non-blocking recommendations, if any]
-- **Safe Remediation Steps:** [Exact edits needed to resolve errors]
+- **Safe Remediation Steps:** [Manual edits needed to resolve errors]
 - **Limitations:** [Clarify that static validation does not guarantee server runtime success or tool functionality]
