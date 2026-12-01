@@ -27,6 +27,7 @@ class _LocalMockHandler(http.server.BaseHTTPRequestHandler):
 
     mode = "ok"
     secret_marker = "UNTRUSTED_BODY_SECRET_8812"
+    secret_reason = "UNTRUSTED_REASON_SECRET_9941"
 
     def log_message(self, format, *args):
         return
@@ -38,7 +39,7 @@ class _LocalMockHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(self.secret_marker.encode("utf-8"))
         elif self.mode == "error_body":
-            self.send_response(500)
+            self.send_response(500, self.secret_reason)
             self.end_headers()
             self.wfile.write(self.secret_marker.encode("utf-8"))
         elif self.mode == "invalid_json":
@@ -137,8 +138,12 @@ class TestOllamaNetworkIsolationLiveLoopback(unittest.TestCase):
         report, code = check_ollama.run_diagnostics(host="127.0.0.1", port=self.port)
         self.assertEqual(code, 2)
         self.assertEqual(report["status"], "RESPONSE_ERROR")
-        serialized = json.dumps(report) + "\n" + check_ollama.format_text_report(report)
-        self.assertNotIn(_LocalMockHandler.secret_marker, serialized)
+        json_out = json.dumps(report)
+        text_out = check_ollama.format_text_report(report)
+        for output in (json_out, text_out):
+            self.assertIn("500", output)
+            self.assertNotIn(_LocalMockHandler.secret_marker, output)
+            self.assertNotIn(_LocalMockHandler.secret_reason, output)
 
     def test_invalid_json_body_not_leaked(self):
         _LocalMockHandler.mode = "invalid_json"

@@ -135,7 +135,7 @@ def fetch_json(url: str, timeout: float):
             }, e.code
         return None, {
             "type": "HTTP_ERROR",
-            "message": f"Unexpected HTTP status {e.code} ({e.reason}).",
+            "message": f"Unexpected HTTP status {e.code} from local endpoint.",
         }, e.code
     except urllib.error.URLError as e:
         reason = str(e.reason)

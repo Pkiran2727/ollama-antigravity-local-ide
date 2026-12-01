@@ -34,7 +34,7 @@
 - **Proxy & Redirect Isolation**: `_build_isolated_opener()` uses `OpenerDirector` with `ProxyHandler({})`, `HTTPHandler`, `HTTPDefaultErrorHandler`, `HTTPErrorProcessor`, and `NoRedirectHandler` (which rejects HTTP `3xx` redirects without following them). `FileHandler` and `FTPHandler` are excluded.
 - **Shell Execution**: **None**.
 - **Environment Access**: **None**. Does not read `os.environ` or call `urllib.request.getproxies()`.
-- **Error Handling & Body Non-Disclosure**: `INVALID_JSON`, `HTTP_ERROR`, and `REDIRECT_BLOCKED` errors omit raw HTTP response bodies and `Location` headers so untrusted responses cannot leak into reports.
+- **Error Handling & Body/Reason Non-Disclosure**: `INVALID_JSON`, `HTTP_ERROR`, and `REDIRECT_BLOCKED` errors omit raw HTTP response bodies, HTTP status reason phrases (`e.reason`), and `Location` headers so untrusted server strings cannot leak into text or JSON reports.
 - **Input Validation**: Rejects boolean/non-integer/out-of-range ports (`1..65535`) and non-loopback targets with exit code 4.
 - **Dependencies**: Python standard library only (`argparse`, `ipaddress`, `json`, `socket`, `sys`, `urllib.error`, `urllib.request`).
 - **Required Permission**: Local loopback network access (`127.0.0.0/8`, `::1`).

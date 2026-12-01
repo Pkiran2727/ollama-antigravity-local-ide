@@ -10,13 +10,12 @@
 
 | Check / Suite | Command / Method | Run | Passed | Failed | Skipped | Notes |
 |---|---|---|---|---|---|---|
-| **Ollama Checker Tests** | `python3 agensi-skill/tests/test_ollama_checker.py -v` | 18 | 18 | 0 | 0 | Includes 17 unit/mock/loopback-server isolation tests + 1 live local Ollama check (`v0.15.4`, 3 models) |
+| **Ollama Checker Tests** | `python3 agensi-skill/tests/test_ollama_checker.py -v` | 18 | 18 | 0 | 0 | Includes 17 unit/mock/loopback-server isolation tests (incl. HTTP reason & body redaction) + 1 live local Ollama check (`v0.15.4`, 3 models) |
 | **MCP Validator Tests** | `python3 agensi-skill/tests/test_mcp_validator.py -v` | 21 | 21 | 0 | 0 | Includes schema, warning formatting regression, secret redaction (text & JSON), and file safety |
 | **Python Bytecode Compile** | `python3 -m py_compile ...` | 2 | 2 | 0 | 0 | Both standalone scripts compiled cleanly |
-| **Tempfile ZIP Execution** | Extracted ZIP scripts into isolated `/tmp/...` | 4 | 4 | 0 | 0 | Verified `--help`, non-loopback rejection, proxy ignore, live Ollama JSON, single-file immutability, secret redaction |
-| **ZIP Archive Integrity** | `unzip -t` on both `agensi-skill/dist/*.zip` | 2 | 2 | 0 | 0 | Zero compressed data errors |
-| **Source & Package Secret Scan** | Regex scan across ZIP contents, listings, M8VEN report | 1 | 1 | 0 | 0 | Zero credentials, private LAN IPs, or personal identifiers |
-| **Total Verified Checks** | | **48** | **48** | **0** | **0** | All executed after final code/doc edits |
+| **ZIP Byte-for-Byte & Tempfile** | Extracted ZIPs into isolated `/tmp/...` | 2 | 2 | 0 | 0 | Both extracted scripts verified byte-for-byte identical to source (`16,797` and `19,846` bytes) |
+| **ZIP Archive Integrity & SHA256** | `unzip -t` + `sha256sum -c SHA256SUMS.txt` | 4 | 4 | 0 | 0 | Both ZIPs passed `unzip -t` and checksum verification |
+| **Total Verified Checks** | | **47** | **47** | **0** | **0** | All executed after final code edit |
 
 *(Note: Original IDE tests in `antigravity-source/test-all.js` were not re-run in this pass because no IDE source files were modified.)*
 
@@ -31,7 +30,7 @@
 5. `test_invalid_port_rejected`: Rejects `0`, `-1`, `65536`, `70000`, `True` with exit code 4.
 6. `test_proxy_env_ignored`: Runs against a live local `HTTPServer` on `127.0.0.1` while `HTTP_PROXY`/`HTTPS_PROXY`/`all_proxy` point to `198.51.100.1:9999` and `urllib.request.getproxies` is patched to fail if called.
 7. `test_http_redirect_blocked_without_external_request`: Local server returns HTTP `302` redirecting to `http://198.51.100.99:9999/exfiltrate`; script blocks redirect with exit code 2 without contacting target or leaking redirect URL/body.
-8. `test_http_error_body_not_leaked`: Local server returns HTTP `500` with marker body; marker does not appear in text or JSON output.
+8. `test_http_error_body_not_leaked`: Local server returns HTTP `500` with a synthetic secret status reason phrase and secret marker body; neither marker appears in text or JSON output.
 9. `test_invalid_json_body_not_leaked`: Local server returns invalid HTML body with marker; marker does not appear in text or JSON output.
 10. `test_successful_version_and_models`: Mocked `/api/version` and `/api/tags` parsing.
 11. `test_connection_refused`: Exit code 1 with `ollama serve` recommendation.
@@ -73,6 +72,5 @@
 
 ## 4. Temporary-File Execution & Package Integrity Results
 
-- Extracted `scripts/check_ollama.py` and `scripts/validate_mcp_config.py` from the built ZIPs into an isolated `/tmp/` directory.
-- Verified `--help` output, zero repository dependencies, hostname/proxy rejection, live local Ollama JSON diagnostics, single-file MCP validation, byte-for-byte file preservation, and complete redaction of all 9 synthetic secret vectors.
-- Verified `unzip -t` passes cleanly for both `agensi-skill/dist/ollama-local-readiness-checker.zip` (9,649 bytes) and `agensi-skill/dist/mcp-config-static-validator.zip` (9,357 bytes).
+- Extracted both ZIP packages into isolated temporary directories and verified byte-for-byte identity between `scripts/check_ollama.py` (`16,797` bytes) and `scripts/validate_mcp_config.py` (`19,846` bytes) and their source scripts.
+- Verified `unzip -t` and `sha256sum -c SHA256SUMS.txt` pass cleanly for `agensi-skill/dist/ollama-local-readiness-checker.zip` (`9,654` bytes) and `agensi-skill/dist/mcp-config-static-validator.zip` (`9,357` bytes).

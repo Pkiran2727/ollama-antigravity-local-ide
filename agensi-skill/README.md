@@ -8,8 +8,8 @@ This directory contains two independent Agensi marketplace skills, test suites, 
 
 | Package Name | Path | ZIP Size | SHA256 Checksum |
 |---|---|---|---|
-| **Ollama Local Readiness Checker** | `agensi-skill/dist/ollama-local-readiness-checker.zip` | 9,649 bytes (9.5 KB) | `c462b2359d2d4ea2446642c64a93375c908a5bf7c9f4d43b817163d91f7a034a` |
-| **MCP Config Static Validator** | `agensi-skill/dist/mcp-config-static-validator.zip` | 9,357 bytes (9.2 KB) | `193af825395cfb56b6b850062c55e111722eb25aa30d562472ee117e2c3e3458` |
+| **Ollama Local Readiness Checker** | `agensi-skill/dist/ollama-local-readiness-checker.zip` | 9,654 bytes (9.5 KB) | `2c37101083ea7d77454467259f0b661fc1e1719075e826bf80d935e8a5671b01` |
+| **MCP Config Static Validator** | `agensi-skill/dist/mcp-config-static-validator.zip` | 9,357 bytes (9.2 KB) | `25a90a99b0d6b7f6b614f7bc1c99605f66243e71be617a0f7c52afc4e7f43272` |
 
 *(Checksum verification manifest: `agensi-skill/dist/SHA256SUMS.txt`)*
 
@@ -20,7 +20,7 @@ This directory contains two independent Agensi marketplace skills, test suites, 
 SKILL.md                 (7,057 bytes)
 README.md                (1,816 bytes)
 scripts/
-└── check_ollama.py     (16,790 bytes — under 20 KB limit)
+└── check_ollama.py     (16,797 bytes — under 20 KB limit)
 ```
 
 #### ZIP 2: `mcp-config-static-validator.zip`
