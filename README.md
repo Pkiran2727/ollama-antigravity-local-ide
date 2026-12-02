@@ -1,5 +1,7 @@
 # 🚀 Ollama Antigravity IDE (Cross-Platform Standalone)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/pkiran2727-ollama-antigravity-local-ide-w9aehx?v=33106e3cf04665278c0f87984785d4a1)](https://m8ven.ai/mcp/pkiran2727-ollama-antigravity-local-ide-w9aehx?s=readme)
+
 100% ఓపెన్ సోర్స్, ప్రైవేట్, మరియు కంప్లీట్ లోకల్ AI ఆధారిత **Antigravity IDE**.
 Google Antigravity & Cursor రూపొందించిన అధికారిక **Code-OSS Distro Architecture** పద్ధతిలోనే ఇది తయారు చేయబడింది. 
 
