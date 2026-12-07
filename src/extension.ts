@@ -6,7 +6,7 @@ import { AntigravityDiffContentProvider, DiffManager } from './diffManager';
 export function activate(context: vscode.ExtensionContext) {
   // Load configuration
   const config = vscode.workspace.getConfiguration('antigravity');
-  const ollamaHost = config.get<string>('ollamaHost', 'http://192.168.1.34:11434');
+  const ollamaHost = config.get<string>('ollamaHost', 'http://127.0.0.1:11434');
   const modelName = config.get<string>('model', 'deepseek-r1:14b');
   const contextWindow = config.get<number>('contextWindow', 32768);
 
@@ -111,7 +111,7 @@ Return ONLY the modified code without explanations, markdown backticks, or pream
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravity')) {
         const updatedConfig = vscode.workspace.getConfiguration('antigravity');
-        const newHost = updatedConfig.get<string>('ollamaHost', 'http://192.168.1.34:11434');
+        const newHost = updatedConfig.get<string>('ollamaHost', 'http://127.0.0.1:11434');
         const newModel = updatedConfig.get<string>('model', 'deepseek-r1:14b');
         const newCtx = updatedConfig.get<number>('contextWindow', 32768);
         ollama.updateConfig(newHost, newModel, newCtx);

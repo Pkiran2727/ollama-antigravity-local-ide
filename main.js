@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
-const { exec } = require('child_process');
+const { resolveWorkspacePath } = require('./security/workspacePath');
+const { executeApprovedCommand } = require('./security/shellApproval');
 
 let mainWindow;
 
@@ -52,7 +53,7 @@ ipcMain.handle('set-workspace', (event, newPath) => {
 
 ipcMain.handle('list-files', async (event, subDir = '') => {
   try {
-    const targetDir = path.resolve(workspaceDir, subDir);
+    const targetDir = resolveWorkspacePath(workspaceDir, subDir || '.');
     if (!fs.existsSync(targetDir)) return { error: 'Path not found' };
 
     const entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
@@ -72,7 +73,7 @@ ipcMain.handle('list-files', async (event, subDir = '') => {
 
 ipcMain.handle('read-file', async (event, relPath, startLine, endLine) => {
   try {
-    const fullPath = path.resolve(workspaceDir, relPath);
+    const fullPath = resolveWorkspacePath(workspaceDir, relPath);
     if (!fs.existsSync(fullPath)) return { error: `File not found: ${relPath}` };
 
     const content = await fs.promises.readFile(fullPath, 'utf-8');
@@ -92,7 +93,7 @@ ipcMain.handle('read-file', async (event, relPath, startLine, endLine) => {
 
 ipcMain.handle('write-file', async (event, relPath, content, overwrite = true) => {
   try {
-    const fullPath = path.resolve(workspaceDir, relPath);
+    const fullPath = resolveWorkspacePath(workspaceDir, relPath);
     if (fs.existsSync(fullPath) && !overwrite) {
       return { error: `File already exists at ${relPath}` };
     }
@@ -109,7 +110,7 @@ ipcMain.handle('write-file', async (event, relPath, content, overwrite = true) =
 
 ipcMain.handle('replace-content', async (event, relPath, targetContent, replacementContent) => {
   try {
-    const fullPath = path.resolve(workspaceDir, relPath);
+    const fullPath = resolveWorkspacePath(workspaceDir, relPath);
     if (!fs.existsSync(fullPath)) return { error: `File not found: ${relPath}` };
 
     let original = await fs.promises.readFile(fullPath, 'utf-8');
@@ -167,25 +168,35 @@ ipcMain.handle('replace-content', async (event, relPath, targetContent, replacem
   }
 });
 
-ipcMain.handle('run-command', (event, command, timeoutMs = 30000) => {
-  return new Promise((resolve) => {
-    exec(command, { cwd: workspaceDir, timeout: timeoutMs, maxBuffer: 1024 * 1024 * 5 }, (error, stdout, stderr) => {
-      let result = '';
-      if (stdout) result += `[STDOUT]:\n${stdout}\n`;
-      if (stderr) result += `[STDERR]:\n${stderr}\n`;
-      if (error) {
-        result += `[EXIT CODE]: ${error.code || 1}\n[ERROR]: ${error.message}`;
-      } else {
-        result += `[EXIT CODE]: 0 (Success)`;
-      }
-      resolve({ output: result.trim() });
-    });
+ipcMain.handle('run-command', async (event, command, timeoutMs = 30000) => {
+  const approvalHandler =
+    mainWindow && dialog && typeof dialog.showMessageBox === 'function'
+      ? async ({ command: cmd, cwd }) => {
+          const result = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            buttons: ['Cancel', 'Approve and Run'],
+            defaultId: 0,
+            cancelId: 0,
+            title: 'Confirm Shell Command Execution',
+            message: 'An agent or tool requested to run a shell command.',
+            detail: `Command: ${cmd}\nWorking Directory: ${cwd}`,
+          });
+          return result.response === 1;
+        }
+      : undefined;
+
+  const res = await executeApprovedCommand({
+    command,
+    workspaceRoot: workspaceDir,
+    timeoutMs,
+    approvalHandler,
   });
+  return { output: res.output, denied: res.denied };
 });
 
 // Stream Ollama to Renderer
 ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWindow, requestId }) => {
-  const cleanHost = (host || 'http://192.168.1.34:11434').replace(/\/+$/, '');
+  const cleanHost = (host || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const url = new URL(`${cleanHost}/api/chat`);
   const isHttps = url.protocol === 'https:';
   const transport = isHttps ? https : http;

@@ -19,7 +19,7 @@ export class OllamaClient {
   private model: string;
   private contextWindow: number;
 
-  constructor(hostUrl = 'http://192.168.1.34:11434', model = 'deepseek-r1:14b', contextWindow = 32768) {
+  constructor(hostUrl = 'http://127.0.0.1:11434', model = 'deepseek-r1:14b', contextWindow = 32768) {
     this.hostUrl = hostUrl.replace(/\/+$/, '');
     this.model = model;
     this.contextWindow = contextWindow;

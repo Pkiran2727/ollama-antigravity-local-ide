@@ -6,7 +6,8 @@ try {
 }
 import * as fs from 'fs';
 import * as path from 'path';
-import { exec } from 'child_process';
+import { resolveWorkspacePath, isPathWithinRoot } from './security/workspacePath';
+import { executeApprovedCommand, ShellApprovalHandler } from './security/shellApproval';
 
 export interface ToolDefinition {
   name: string;
@@ -69,9 +70,11 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 
 export class ToolExecutor {
   private workspaceRoot: string;
+  private approvalHandler?: ShellApprovalHandler;
 
-  constructor(customWorkspaceRoot?: string) {
+  constructor(customWorkspaceRoot?: string, approvalHandler?: ShellApprovalHandler) {
     this.workspaceRoot = customWorkspaceRoot || vscode?.workspace?.workspaceFolders?.[0]?.uri?.fsPath || process.cwd();
+    this.approvalHandler = approvalHandler;
   }
 
   public getWorkspaceRoot(): string {
@@ -79,10 +82,7 @@ export class ToolExecutor {
   }
 
   private resolvePath(relativePath: string): string {
-    if (path.isAbsolute(relativePath)) {
-      return relativePath;
-    }
-    return path.join(this.workspaceRoot, relativePath);
+    return resolveWorkspacePath(this.workspaceRoot, relativePath);
   }
 
   public async readFile(params: { filePath: string; startLine?: number; endLine?: number }): Promise<string> {
@@ -177,32 +177,26 @@ export class ToolExecutor {
     return `Error: targetContent could not be found in "${params.filePath}". Check lines and formatting.`;
   }
 
-  public runCommand(params: { command: string; timeoutMs?: number }): Promise<string> {
-    return new Promise((resolve) => {
-      const timeout = params.timeoutMs || 30000;
-      exec(
-        params.command,
-        {
-          cwd: this.workspaceRoot,
-          timeout: timeout,
-          maxBuffer: 1024 * 1024 * 5
-        },
-        (error, stdout, stderr) => {
-          let output = '';
-          if (stdout) {
-            output += `[STDOUT]:\n${stdout}\n`;
+  public async runCommand(params: { command: string; cwd?: string; timeoutMs?: number }): Promise<string> {
+    const handler: ShellApprovalHandler | undefined =
+      this.approvalHandler ||
+      (vscode?.window?.showWarningMessage
+        ? async ({ command, cwd }) => {
+            const selection = await vscode.window.showWarningMessage(
+              `Allow shell command execution?\n\nCommand: ${command}\nWorking Directory: ${cwd}`,
+              { modal: true },
+              'Approve and Run'
+            );
+            return selection === 'Approve and Run';
           }
-          if (stderr) {
-            output += `[STDERR]:\n${stderr}\n`;
-          }
-          if (error) {
-            output += `[EXIT CODE]: ${error.code || 1}\n[ERROR]: ${error.message}`;
-          } else {
-            output += `[EXIT CODE]: 0 (Success)`;
-          }
-          resolve(output.trim() || 'Command completed with no output.');
-        }
-      );
+        : undefined);
+
+    return executeApprovedCommand({
+      command: params.command,
+      workspaceRoot: this.workspaceRoot,
+      cwd: params.cwd,
+      timeoutMs: params.timeoutMs,
+      approvalHandler: handler,
     });
   }
 
@@ -235,6 +229,17 @@ export class ToolExecutor {
         }
 
         const itemPath = path.join(currentDir, entry.name);
+        try {
+          const realItemPath = fs.realpathSync(itemPath);
+          const resolvedRoot = fs.existsSync(this.workspaceRoot)
+            ? fs.realpathSync(path.resolve(this.workspaceRoot))
+            : path.resolve(this.workspaceRoot);
+          if (!isPathWithinRoot(resolvedRoot, realItemPath)) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
         if (entry.isDirectory()) {
           await searchRecursive(itemPath);
         } else if (entry.isFile()) {

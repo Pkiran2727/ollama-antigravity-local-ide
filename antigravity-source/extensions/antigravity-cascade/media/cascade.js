@@ -92,6 +92,23 @@ function selectModel() {
 }
 
 function newChat() {
+  closePluginsView();
+  toggleSidebarDrawer(false);
+  toggleHistoryDrawer(false);
+  if (currentAssistantMode === 'canvas') {
+    setAssistantMode('chat');
+  }
+  if (chatContainer) {
+    chatContainer.innerHTML = `
+      <div class="ag-welcome-screen" id="welcomeScreen">
+        <div class="ag-welcome-glyph">A</div>
+        <h2 class="ag-welcome-title">Hey Developer, what should we build today?</h2>
+      </div>`;
+  }
+  const titleEl = document.getElementById('activeConvTitle');
+  if (titleEl) titleEl.textContent = 'New Conversation';
+  if (sendBtn) sendBtn.disabled = false;
+  clearVisionPreview();
   vscode.postMessage({ command: 'newChat' });
 }
 
@@ -254,6 +271,8 @@ function clearVisionPreview() {
 }
 
 function appendUserMessage(text, imgB64) {
+  const welcome = document.getElementById('welcomeScreen');
+  if (welcome) welcome.style.display = 'none';
   const row = document.createElement('div');
   row.className = 'message-row user-row';
 
@@ -507,6 +526,35 @@ window.addEventListener('message', (event) => {
           if (canvasContainer) canvasContainer.style.display = 'flex';
         }
       }
+      if (msg.workspaceName) {
+        const wsEl = document.getElementById('wsNameChip');
+        if (wsEl) wsEl.textContent = msg.workspaceName;
+      }
+      if (msg.gitBranch) {
+        const brEl = document.getElementById('gitBranchChip');
+        if (brEl) brEl.textContent = msg.gitBranch;
+      }
+      if (Array.isArray(msg.skills)) {
+        installedSkillsCache = msg.skills;
+      }
+      if (typeof msg.rulesCount === 'number') {
+        installedRulesCount = msg.rulesCount;
+      }
+      if (Array.isArray(msg.installedPlugins)) {
+        installedPluginsCache = msg.installedPlugins;
+      }
+      if (msg.pluginAuth && typeof msg.pluginAuth === 'object') {
+        pluginAuthCache = msg.pluginAuth;
+      }
+      if (Array.isArray(msg.pluginCatalog)) {
+        pluginCatalogCache = msg.pluginCatalog;
+      }
+      if (Array.isArray(msg.mcpTools)) {
+        mcpToolsCache = msg.mcpTools;
+      }
+      if (document.getElementById('plugins-view')?.style.display === 'flex') {
+        renderPluginsList(document.getElementById('plugins-search')?.value || '');
+      }
       break;
 
     case 'codebaseIndexed':
@@ -639,9 +687,404 @@ window.addEventListener('message', (event) => {
       break;
 
     case 'clearChat':
-      chatContainer.innerHTML = '';
+      chatContainer.innerHTML = `
+        <div class="ag-welcome-screen" id="welcomeScreen">
+          <div class="ag-welcome-glyph">A</div>
+          <h2 class="ag-welcome-title">Hey Developer, what should we build today?</h2>
+        </div>`;
+      const titleEl = document.getElementById('activeConvTitle');
+      if (titleEl) titleEl.textContent = 'New Conversation';
       sendBtn.disabled = false;
       clearVisionPreview();
       break;
+
+    case 'conversationsList':
+      savedConversationsCache = msg.conversations || [];
+      activeConversationIdCache = msg.activeId || null;
+      renderConversationsList(document.getElementById('history-search')?.value || '');
+      renderSidebarConversations();
+      break;
+
+    case 'conversationLoaded':
+      if (msg.conversation) {
+        chatContainer.innerHTML = '';
+        const titleEl2 = document.getElementById('activeConvTitle');
+        if (titleEl2) titleEl2.textContent = msg.conversation.title || 'Conversation';
+        for (const m of msg.conversation.messages || []) {
+          if (m.role === 'user') {
+            appendUserMessage(m.content);
+          } else if (m.role === 'assistant') {
+            startAssistantResponse(modelNameSpan?.textContent || 'Assistant');
+            handleIncomingChunk(m.content);
+          }
+        }
+        toggleHistoryDrawer(false);
+        toggleSidebarDrawer(false);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+      break;
   }
 });
+
+let savedConversationsCache = [];
+let activeConversationIdCache = null;
+let filteredConversationsCache = [];
+let selectedHistoryIndex = 0;
+let installedSkillsCache = [];
+let installedRulesCount = 0;
+let installedPluginsCache = ['filesystem', 'chromium-vision', 'ollama-local'];
+let pluginAuthCache = {};
+let mcpToolsCache = [];
+let activePluginsTab = 'marketplace';
+
+let pluginCatalogCache = [
+  { id: 'canva', name: 'Canva', category: 'Design, Creative & Media', icon: '🎨', desc: 'Create, edit, resize, and export Canva designs via Canva MCP.', authType: 'oauth_browser' },
+  { id: 'firebase', name: 'Firebase', category: 'Build with Google', icon: '🔥', desc: 'Prototype, build & run apps with Firestore, Auth, Hosting & Cloud Functions.', authType: 'cli_or_token' },
+  { id: 'google-dev-docs', name: 'Google Developer Knowledge', category: 'Build with Google', icon: '📚', desc: 'Search official documentation across Google Cloud, Gemini, Android, and Web.', authType: 'none' },
+  { id: 'gdrive', name: 'Google Drive', category: 'Google Workspace', icon: '📁', desc: 'Search, read, export, and manage Google Drive files and folders.', authType: 'oauth_browser' },
+  { id: 'gmail', name: 'Gmail', category: 'Google Workspace', icon: '✉️', desc: 'Read, search, draft, and send emails directly from your workspace.', authType: 'oauth_browser' },
+  { id: 'gcalendar', name: 'Google Calendar', category: 'Google Workspace', icon: '📅', desc: 'Check availability, schedule events, and manage invites.', authType: 'oauth_browser' },
+  { id: 'github', name: 'GitHub MCP', category: 'Developer & Data Tools', icon: '🐙', desc: 'Inspect PRs, issues, branches, and repository code via GitHub MCP.', authType: 'token' },
+  { id: 'postgres', name: 'PostgreSQL / SQL', category: 'Developer & Data Tools', icon: '🐘', desc: 'Query schemas, inspect tables, and run read-only SQL diagnostics.', authType: 'token' },
+  { id: 'docker', name: 'Docker & Containers', category: 'Developer & Data Tools', icon: '🐳', desc: 'Manage containers, compose stacks, and inspect service logs.', authType: 'none' },
+  { id: 'chromium-vision', name: 'Chromium Vision', category: 'Developer & Data Tools', icon: '🌐', desc: 'Local Playwright headless browser inspection, screenshots, and DOM checks.', authType: 'none', builtin: true },
+  { id: 'filesystem', name: 'Workspace Filesystem', category: 'Developer & Data Tools', icon: '🗂️', desc: 'Workspace-contained file read, write, edit, and grep search.', authType: 'none', builtin: true },
+  { id: 'ollama-local', name: 'Ollama Local Engine', category: 'Developer & Data Tools', icon: '⚡', desc: 'Local LLM inference, FIM ghost autocomplete, and reasoning budgets.', authType: 'none', builtin: true },
+];
+
+function openSettingsTab() {
+  vscode.postMessage({ command: 'openSettings' });
+}
+
+function toggleSidebarDrawer(forceState) {
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (!backdrop) return;
+  const shouldShow = typeof forceState === 'boolean' ? forceState : backdrop.style.display === 'none';
+  backdrop.style.display = shouldShow ? 'block' : 'none';
+  if (shouldShow) {
+    vscode.postMessage({ command: 'listConversations' });
+  }
+}
+
+function renderSidebarConversations() {
+  const listEl = document.getElementById('sidebar-conversations-list');
+  if (!listEl) return;
+  if (savedConversationsCache.length === 0) {
+    listEl.innerHTML = '<div class="history-empty">No conversations yet.</div>';
+    return;
+  }
+  listEl.innerHTML = savedConversationsCache
+    .map((c) => {
+      const isActive = c.id === activeConversationIdCache ? ' active' : '';
+      const shortTime = formatRelativeTime(c.updatedAt).replace(' ago', '');
+      return `
+        <div class="sidebar-conv-item${isActive}" onclick="loadConversation('${escapeHtml(c.id)}')">
+          <span class="sidebar-conv-title">${c.pinned ? '📌 ' : ''}${escapeHtml(c.title || 'New Conversation')}</span>
+          <span class="sidebar-conv-time">${shortTime}</span>
+          <button class="sidebar-conv-more" onclick="event.stopPropagation(); deleteConversation('${escapeHtml(c.id)}')" title="Delete">✕</button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function openPluginsView() {
+  const view = document.getElementById('plugins-view');
+  if (!view) return;
+  view.style.display = 'flex';
+  renderPluginsList(document.getElementById('plugins-search')?.value || '');
+}
+
+function switchPluginsTab(tab) {
+  activePluginsTab = tab;
+  const mpBtn = document.getElementById('pluginsTabMarketplace');
+  const inBtn = document.getElementById('pluginsTabInstalled');
+  if (mpBtn) mpBtn.classList.toggle('active', tab === 'marketplace');
+  if (inBtn) inBtn.classList.toggle('active', tab === 'installed');
+  renderPluginsList(document.getElementById('plugins-search')?.value || '');
+}
+
+function installPlugin(id) {
+  vscode.postMessage({ command: 'installPlugin', id });
+}
+
+function signInPlugin(id) {
+  vscode.postMessage({ command: 'signInPlugin', id });
+}
+
+function uninstallPlugin(id) {
+  vscode.postMessage({ command: 'uninstallPlugin', id });
+}
+
+function renderPluginActions(p) {
+  const isInst = installedPluginsCache.includes(p.id);
+  const authState = pluginAuthCache[p.id];
+  if (!isInst) {
+    return `<button class="plugin-install-btn" onclick="installPlugin('${p.id}')">+ Install</button>`;
+  }
+  const needsAuth = p.authType && p.authType !== 'none' && authState !== 'connected';
+  const authBtn = needsAuth
+    ? `<button class="plugin-install-btn" onclick="signInPlugin('${p.id}')">Sign In</button>`
+    : (p.authType && p.authType !== 'none' ? `<button class="plugin-install-btn installed" onclick="signInPlugin('${p.id}')" title="Re-authenticate">✓ Connected</button>` : `<span class="plugin-badge installed">✓ Installed</span>`);
+  const uninstBtn = p.builtin ? '' : `<button class="plugin-install-btn" style="opacity:0.75;" onclick="uninstallPlugin('${p.id}')" title="Uninstall">✕</button>`;
+  return `<div style="display:flex;gap:4px;align-items:center;">${authBtn}${uninstBtn}</div>`;
+}
+
+function renderPluginsList(query) {
+  const listEl = document.getElementById('plugins-list');
+  if (!listEl) return;
+  const q = (query || '').trim().toLowerCase();
+
+  if (activePluginsTab === 'installed') {
+    const installedItems = pluginCatalogCache.filter(
+      (p) => installedPluginsCache.includes(p.id) && (!q || p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q))
+    );
+    const skillsHtml = installedSkillsCache
+      .filter((s) => !q || s.toLowerCase().includes(q))
+      .map((s) => `<div class="plugin-card"><div class="plugin-card-top"><span class="plugin-name">🧩 ${escapeHtml(s)}</span><span class="plugin-badge installed">Active Skill</span></div><div class="plugin-meta">Loaded from local skills directory</div></div>`)
+      .join('');
+    const mcpHtml = mcpToolsCache
+      .filter((t) => !q || t.toLowerCase().includes(q))
+      .map((t) => `<div class="plugin-card"><div class="plugin-card-top"><span class="plugin-name">🔌 ${escapeHtml(t)}</span><span class="plugin-badge installed">MCP Tool</span></div></div>`)
+      .join('');
+
+    listEl.innerHTML = `
+      <div class="plugin-section-title">Installed Plugins (${installedItems.length})</div>
+      ${installedItems.map((p) => `
+        <div class="plugin-card">
+          <div class="plugin-card-top">
+            <span class="plugin-name">${p.icon} ${escapeHtml(p.name)}</span>
+            ${renderPluginActions(p)}
+          </div>
+          <div class="plugin-meta">${escapeHtml(p.desc)}</div>
+        </div>
+      `).join('') || '<div class="history-empty">No matching installed plugins.</div>'}
+      <div class="plugin-section-title" style="margin-top:12px;">Skills &amp; Rules (${installedSkillsCache.length} skills · ${installedRulesCount} rules)</div>
+      ${skillsHtml || '<div class="history-empty">No matching skills.</div>'}
+      ${mcpHtml ? `<div class="plugin-section-title" style="margin-top:12px;">MCP Tools (${mcpToolsCache.length})</div>${mcpHtml}` : ''}
+    `;
+    return;
+  }
+
+  const featured = pluginCatalogCache[0];
+  const categories = [...new Set(pluginCatalogCache.map((p) => p.category))];
+  let html = '';
+  if (!q && featured) {
+    html += `
+      <div class="plugin-featured-card">
+        <div class="plugin-featured-badge">Featured</div>
+        <div class="plugin-featured-title">${featured.icon} ${escapeHtml(featured.name)}</div>
+        <div class="plugin-meta">${escapeHtml(featured.desc)}</div>
+        <div style="margin-top:10px;">
+          ${renderPluginActions(featured)}
+        </div>
+      </div>
+    `;
+  }
+
+  for (const cat of categories) {
+    const items = pluginCatalogCache.filter(
+      (p) => p.category === cat && (!q || p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q) || cat.toLowerCase().includes(q))
+    );
+    if (items.length === 0) continue;
+    html += `<div class="plugin-section-title" style="margin-top:10px;">${escapeHtml(cat)}</div>`;
+    for (const p of items) {
+      html += `
+        <div class="plugin-card">
+          <div class="plugin-card-top">
+            <span class="plugin-name">${p.icon} ${escapeHtml(p.name)}</span>
+            ${renderPluginActions(p)}
+          </div>
+          <div class="plugin-meta">${escapeHtml(p.desc)}</div>
+        </div>
+      `;
+    }
+  }
+  listEl.innerHTML = html || '<div class="history-empty">No matching plugins found.</div>';
+}
+
+function closePluginsView() {
+  const view = document.getElementById('plugins-view');
+  if (view) view.style.display = 'none';
+}
+
+function toggleHistoryDrawer(forceState) {
+  const drawer = document.getElementById('history-drawer');
+  if (!drawer) return;
+  const shouldShow = typeof forceState === 'boolean' ? forceState : drawer.style.display === 'none';
+  drawer.style.display = shouldShow ? 'flex' : 'none';
+  if (shouldShow) {
+    selectedHistoryIndex = 0;
+    vscode.postMessage({ command: 'listConversations' });
+    const searchInput = document.getElementById('history-search');
+    if (searchInput) {
+      searchInput.value = '';
+      searchInput.focus();
+    }
+  }
+}
+
+function filterConversations(query) {
+  selectedHistoryIndex = 0;
+  renderConversationsList(query || '');
+}
+
+function handleHistoryKeydown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    toggleHistoryDrawer(false);
+    return;
+  }
+  if (filteredConversationsCache.length === 0) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    selectedHistoryIndex = (selectedHistoryIndex + 1) % filteredConversationsCache.length;
+    updateHistorySelection();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    selectedHistoryIndex = (selectedHistoryIndex - 1 + filteredConversationsCache.length) % filteredConversationsCache.length;
+    updateHistorySelection();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    const target = filteredConversationsCache[selectedHistoryIndex];
+    if (target) loadConversation(target.id);
+  }
+}
+
+function updateHistorySelection() {
+  const items = document.querySelectorAll('#history-list .history-item');
+  items.forEach((el, idx) => {
+    el.classList.toggle('selected', idx === selectedHistoryIndex);
+    if (idx === selectedHistoryIndex) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  });
+}
+
+function formatRelativeTime(ts) {
+  const diffMs = Date.now() - ts;
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function getTimeBucket(conv) {
+  if (conv.pinned) return '📌 Pinned';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86400000;
+  const sevenDaysAgo = startOfToday - 7 * 86400000;
+  if (conv.updatedAt >= startOfToday) return 'Today';
+  if (conv.updatedAt >= startOfYesterday) return 'Yesterday';
+  if (conv.updatedAt >= sevenDaysAgo) return 'Previous 7 Days';
+  return 'Older';
+}
+
+function highlightMatch(text, query) {
+  const safe = escapeHtml(text || '');
+  if (!query) return safe;
+  const escapedQ = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return safe.replace(new RegExp(`(${escapedQ})`, 'gi'), '<mark class="history-mark">$1</mark>');
+}
+
+function getSearchSnippet(searchableText, query) {
+  if (!query || !searchableText) return '';
+  const lower = searchableText.toLowerCase();
+  const idx = lower.indexOf(query.toLowerCase());
+  if (idx === -1) return '';
+  const start = Math.max(0, idx - 32);
+  const end = Math.min(searchableText.length, idx + query.length + 68);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < searchableText.length ? '...' : '';
+  return prefix + searchableText.slice(start, end).replace(/\s+/g, ' ') + suffix;
+}
+
+function renderConversationsList(query) {
+  const listEl = document.getElementById('history-list');
+  if (!listEl) return;
+  const q = query.trim();
+  const qLower = q.toLowerCase();
+  const filtered = savedConversationsCache.filter((c) => {
+    if (!qLower) return true;
+    return (
+      (c.title || '').toLowerCase().includes(qLower) ||
+      (c.workspaceName || '').toLowerCase().includes(qLower) ||
+      (c.searchableText || '').toLowerCase().includes(qLower)
+    );
+  });
+
+  filteredConversationsCache = filtered;
+  if (selectedHistoryIndex >= filtered.length) selectedHistoryIndex = 0;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="history-empty">${q ? 'No matching conversations found.' : 'No saved conversations yet. Start chatting!'}</div>`;
+    return;
+  }
+
+  const groups = {};
+  const bucketOrder = ['📌 Pinned', 'Today', 'Yesterday', 'Previous 7 Days', 'Older'];
+  for (const c of filtered) {
+    const bucket = getTimeBucket(c);
+    if (!groups[bucket]) groups[bucket] = [];
+    groups[bucket].push(c);
+  }
+
+  let flatIndex = 0;
+  let html = '';
+  for (const bucket of bucketOrder) {
+    const items = groups[bucket];
+    if (!items || items.length === 0) continue;
+    html += `<div class="history-group-label">${bucket}</div>`;
+    for (const c of items) {
+      const isActive = c.id === activeConversationIdCache ? ' active' : '';
+      const isSelected = flatIndex === selectedHistoryIndex ? ' selected' : '';
+      const snippet = getSearchSnippet(c.searchableText, q);
+      const pinTitle = c.pinned ? 'Unpin' : 'Pin';
+      html += `
+        <div class="history-item${isActive}${isSelected}" data-idx="${flatIndex}" onclick="loadConversation('${escapeHtml(c.id)}')">
+          <div class="history-item-main">
+            <div class="history-item-title">${highlightMatch(c.title || 'New Conversation', q)}</div>
+            ${snippet ? `<div class="history-item-snippet">${highlightMatch(snippet, q)}</div>` : ''}
+            <div class="history-item-meta">
+              <span class="history-ws-badge">📁 ${escapeHtml(c.workspaceName || 'Workspace')}</span>
+              <span>${formatRelativeTime(c.updatedAt)}</span>
+              <span>· ${c.messageCount} msgs</span>
+            </div>
+          </div>
+          <div class="history-item-actions" onclick="event.stopPropagation()">
+            <button class="history-action-btn${c.pinned ? ' pinned' : ''}" onclick="togglePinConversation('${escapeHtml(c.id)}')" title="${pinTitle}">📌</button>
+            <button class="history-action-btn" onclick="renameConversationPrompt('${escapeHtml(c.id)}', '${escapeHtml(c.title || '')}')" title="Rename">✎</button>
+            <button class="history-action-btn delete" onclick="deleteConversation('${escapeHtml(c.id)}')" title="Delete">✕</button>
+          </div>
+        </div>
+      `;
+      flatIndex++;
+    }
+  }
+  listEl.innerHTML = html;
+}
+
+function loadConversation(id) {
+  vscode.postMessage({ command: 'loadConversation', id });
+}
+
+function togglePinConversation(id) {
+  vscode.postMessage({ command: 'togglePinConversation', id });
+}
+
+function renameConversationPrompt(id, currentTitle) {
+  const nextTitle = window.prompt('Rename conversation:', currentTitle);
+  if (nextTitle && nextTitle.trim()) {
+    vscode.postMessage({ command: 'renameConversation', id, title: nextTitle.trim() });
+  }
+}
+
+function deleteConversation(id) {
+  vscode.postMessage({ command: 'deleteConversation', id });
+}

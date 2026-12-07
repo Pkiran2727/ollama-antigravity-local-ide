@@ -9,6 +9,7 @@ const { CodebaseIndexer } = require('./codebaseIndexer');
 const { DiffManager } = require('./diffManager');
 const { repairToolCallJson } = require('./jsonRepair');
 const { McpClient } = require('./mcpClient');
+const pluginManager = require('./pluginManager');
 const { RulesLoader } = require('./rulesLoader');
 const { SkillsLoader } = require('./skillsLoader');
 
@@ -18,18 +19,82 @@ const rulesLoader = new RulesLoader();
 const skillsLoader = new SkillsLoader();
 
 let currentModel = 'deepseek-r1:14b';
-let ollamaHost = 'http://192.168.1.34:11434';
+let ollamaHost = 'http://127.0.0.1:11434';
+let chatHistory = [];
+let extensionContext = null;
+let activeConversationId = null;
+
+function getSavedConversations() {
+  if (!extensionContext) return [];
+  const list = extensionContext.globalState.get('antigravity.conversations', []);
+  return Array.isArray(list) ? list : [];
+}
+
+function formatConversationsPayload(list) {
+  return [...list]
+    .sort((a, b) => {
+      if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      return b.updatedAt - a.updatedAt;
+    })
+    .map((c) => ({
+      id: c.id,
+      title: c.title,
+      workspaceName: c.workspaceName || 'Workspace',
+      pinned: !!c.pinned,
+      updatedAt: c.updatedAt,
+      messageCount: (c.messages || []).length,
+      searchableText: (c.messages || []).map((m) => m.content).join('\n'),
+    }));
+}
+
+async function saveConversationTurn(role, content) {
+  if (!extensionContext || !content) return;
+  const list = getSavedConversations();
+  const now = Date.now();
+  const wsFolder = vscode.workspace.workspaceFolders?.[0];
+  const workspaceName = wsFolder ? wsFolder.name : 'Local';
+  const workspacePath = wsFolder ? wsFolder.uri.fsPath : '';
+
+  if (!activeConversationId) {
+    activeConversationId = `conv_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+  let conv = list.find((c) => c.id === activeConversationId);
+  if (!conv) {
+    const cleanTitle = content.replace(/\s+/g, ' ').trim().slice(0, 60) || 'New Conversation';
+    conv = {
+      id: activeConversationId,
+      title: cleanTitle,
+      workspaceName,
+      workspacePath,
+      pinned: false,
+      updatedAt: now,
+      messages: [],
+    };
+    list.unshift(conv);
+  }
+  conv.updatedAt = now;
+  if (!conv.workspaceName) conv.workspaceName = workspaceName;
+  conv.messages.push({ role, content, timestamp: now });
+  if (conv.messages.length > 80) {
+    conv.messages = conv.messages.slice(-80);
+  }
+  const sorted = list.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 100);
+  await extensionContext.globalState.update('antigravity.conversations', sorted);
+}
 let reasoningLevel = 'medium'; // 'low' | 'medium' | 'high'
 let contextWindow = 32768;
 let temperature = 0.2;
 let visionHost = 'http://localhost:5050';
 let isAutocompleteEnabled = true;
 let activeMode = 'chat'; // 'chat' | 'agent' | 'canvas'
+let permissionPreset = 'ask'; // 'ask' | 'workspace' | 'turbo'
+let allowOutsideWorkspace = false;
 
 let activeWebviewView = null;
 let statusBarItem = null;
 
 function activate(context) {
+  extensionContext = context;
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || process.cwd();
 
   // Register Visual Diff Review Provider
@@ -61,13 +126,15 @@ function activate(context) {
 
   // Load settings from config or globalState
   const config = vscode.workspace.getConfiguration('antigravity');
-  ollamaHost = context.globalState.get('antigravity.ollamaHost') || config.get('ollamaHost') || 'http://192.168.1.34:11434';
+  ollamaHost = context.globalState.get('antigravity.ollamaHost') || config.get('ollamaHost') || 'http://127.0.0.1:11434';
   currentModel = context.globalState.get('antigravity.currentModel') || config.get('defaultModel') || 'deepseek-r1:14b';
   reasoningLevel = context.globalState.get('antigravity.reasoningLevel') || config.get('reasoningLevel') || 'medium';
   contextWindow = context.globalState.get('antigravity.contextWindow') || config.get('contextWindow') || 32768;
   temperature = context.globalState.get('antigravity.temperature') || config.get('temperature') || 0.2;
   visionHost = context.globalState.get('antigravity.visionHost') || config.get('visionHost') || 'http://localhost:5050';
   isAutocompleteEnabled = context.globalState.get('antigravity.enableAutocomplete', true);
+  permissionPreset = context.globalState.get('antigravity.permissionPreset', 'ask');
+  allowOutsideWorkspace = context.globalState.get('antigravity.allowOutsideWorkspace', false);
 
   // 1. Create Status Bar Item
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
@@ -153,10 +220,135 @@ function activate(context) {
             }
             break;
 
-          case 'openSettings':
-            if (activeWebviewView) {
-              activeWebviewView.webview.postMessage({ type: 'toggleSettingsDrawer' });
+          case 'installPlugin': {
+            const plugin = pluginManager.PLUGIN_CATALOG.find((p) => p.id === msg.id);
+            if (!plugin) break;
+            const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || process.cwd();
+            const installed = context.globalState.get('antigravity.installedPlugins', ['filesystem', 'chromium-vision', 'ollama-local']);
+            const pluginAuth = context.globalState.get('antigravity.pluginAuth', {});
+
+            let cred = '';
+            if (plugin.authType === 'token' || plugin.authType === 'cli_or_token') {
+              const input = await vscode.window.showInputBox({
+                prompt: plugin.authPrompt || `Enter credentials for ${plugin.name}`,
+                password: true,
+                ignoreFocusOut: true,
+              });
+              if (input === undefined && plugin.authType === 'token') {
+                vscode.window.showWarningMessage(`${plugin.name} install cancelled: credentials required.`);
+                break;
+              }
+              cred = input || '';
+              if (cred) pluginAuth[plugin.id] = 'connected';
+            } else if (plugin.authType === 'oauth_browser') {
+              const choice = await vscode.window.showInformationMessage(
+                `${plugin.name} requires authentication. Open login in browser or paste a token?`,
+                'Open Browser Login',
+                'Enter Token',
+                'Skip for Now'
+              );
+              if (choice === 'Open Browser Login' && plugin.authUrl) {
+                vscode.env.openExternal(vscode.Uri.parse(plugin.authUrl));
+                pluginAuth[plugin.id] = 'connected';
+              } else if (choice === 'Enter Token') {
+                const tok = await vscode.window.showInputBox({
+                  prompt: plugin.authPrompt || `Enter token for ${plugin.name}`,
+                  password: true,
+                  ignoreFocusOut: true,
+                });
+                if (tok) {
+                  cred = tok;
+                  pluginAuth[plugin.id] = 'connected';
+                }
+              } else {
+                pluginAuth[plugin.id] = 'needs_auth';
+              }
+            } else {
+              pluginAuth[plugin.id] = 'connected';
             }
+
+            if (!plugin.builtin) {
+              const cfgPath = pluginManager.getTargetMcpConfigPath(mcpClient, wsRoot);
+              pluginManager.upsertPluginInMcpConfig(plugin, cfgPath, cred);
+              if (pluginAuth[plugin.id] !== 'needs_auth') {
+                mcpClient.shutdown();
+                await mcpClient.init(wsRoot);
+                broadcastMcpStatus();
+              }
+            }
+
+            const nextInstalled = installed.includes(plugin.id) ? installed : [...installed, plugin.id];
+            await context.globalState.update('antigravity.installedPlugins', nextInstalled);
+            await context.globalState.update('antigravity.pluginAuth', pluginAuth);
+            sendInitState();
+            const statusNote = pluginAuth[plugin.id] === 'needs_auth'
+              ? `${plugin.name} installed (Sign in required to connect).`
+              : `${plugin.name} installed & connected!`;
+            vscode.window.showInformationMessage(statusNote);
+            break;
+          }
+
+          case 'signInPlugin': {
+            const plugin = pluginManager.PLUGIN_CATALOG.find((p) => p.id === msg.id);
+            if (!plugin) break;
+            const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || process.cwd();
+            const pluginAuth = context.globalState.get('antigravity.pluginAuth', {});
+
+            const choice = plugin.authUrl
+              ? await vscode.window.showInformationMessage(
+                  `Sign in to ${plugin.name}`,
+                  'Open Browser Login',
+                  'Enter Token / Credentials'
+                )
+              : 'Enter Token / Credentials';
+
+            if (choice === 'Open Browser Login' && plugin.authUrl) {
+              vscode.env.openExternal(vscode.Uri.parse(plugin.authUrl));
+              pluginAuth[plugin.id] = 'connected';
+            } else if (choice === 'Enter Token / Credentials') {
+              const tok = await vscode.window.showInputBox({
+                prompt: plugin.authPrompt || `Enter credentials for ${plugin.name}`,
+                password: true,
+                ignoreFocusOut: true,
+              });
+              if (tok) {
+                const cfgPath = pluginManager.getTargetMcpConfigPath(mcpClient, wsRoot);
+                pluginManager.upsertPluginInMcpConfig(plugin, cfgPath, tok);
+                mcpClient.shutdown();
+                await mcpClient.init(wsRoot);
+                broadcastMcpStatus();
+                pluginAuth[plugin.id] = 'connected';
+              }
+            }
+
+            await context.globalState.update('antigravity.pluginAuth', pluginAuth);
+            sendInitState();
+            break;
+          }
+
+          case 'uninstallPlugin': {
+            const plugin = pluginManager.PLUGIN_CATALOG.find((p) => p.id === msg.id);
+            if (!plugin || plugin.builtin) break;
+            const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || process.cwd();
+            const installed = context.globalState.get('antigravity.installedPlugins', ['filesystem', 'chromium-vision', 'ollama-local']);
+            const pluginAuth = context.globalState.get('antigravity.pluginAuth', {});
+
+            const cfgPath = pluginManager.getTargetMcpConfigPath(mcpClient, wsRoot);
+            pluginManager.removePluginFromMcpConfig(plugin.id, cfgPath);
+            mcpClient.shutdown();
+            await mcpClient.init(wsRoot);
+            broadcastMcpStatus();
+
+            delete pluginAuth[plugin.id];
+            await context.globalState.update('antigravity.installedPlugins', installed.filter((p) => p !== plugin.id));
+            await context.globalState.update('antigravity.pluginAuth', pluginAuth);
+            sendInitState();
+            vscode.window.showInformationMessage(`${plugin.name} uninstalled.`);
+            break;
+          }
+
+          case 'openSettings':
+            openAntigravitySettingsTab(context);
             break;
 
           case 'visionInspect':
@@ -166,6 +358,80 @@ function activate(context) {
           case 'newChat':
             await vscode.commands.executeCommand('antigravity.newChat');
             break;
+
+          case 'listConversations':
+            if (activeWebviewView) {
+              activeWebviewView.webview.postMessage({
+                type: 'conversationsList',
+                conversations: formatConversationsPayload(getSavedConversations()),
+                activeId: activeConversationId,
+              });
+            }
+            break;
+
+          case 'loadConversation': {
+            const conv = getSavedConversations().find((c) => c.id === msg.id);
+            if (conv && activeWebviewView) {
+              activeConversationId = conv.id;
+              chatHistory = conv.messages.map((m) => ({ role: m.role, content: m.content }));
+              activeWebviewView.webview.postMessage({
+                type: 'conversationLoaded',
+                conversation: conv,
+              });
+            }
+            break;
+          }
+
+          case 'renameConversation': {
+            const list = getSavedConversations();
+            const target = list.find((c) => c.id === msg.id);
+            if (target && typeof msg.title === 'string' && msg.title.trim()) {
+              target.title = msg.title.trim().slice(0, 80);
+              await context.globalState.update('antigravity.conversations', list);
+            }
+            if (activeWebviewView) {
+              activeWebviewView.webview.postMessage({
+                type: 'conversationsList',
+                conversations: formatConversationsPayload(list),
+                activeId: activeConversationId,
+              });
+            }
+            break;
+          }
+
+          case 'togglePinConversation': {
+            const list = getSavedConversations();
+            const target = list.find((c) => c.id === msg.id);
+            if (target) {
+              target.pinned = !target.pinned;
+              await context.globalState.update('antigravity.conversations', list);
+            }
+            if (activeWebviewView) {
+              activeWebviewView.webview.postMessage({
+                type: 'conversationsList',
+                conversations: formatConversationsPayload(list),
+                activeId: activeConversationId,
+              });
+            }
+            break;
+          }
+
+          case 'deleteConversation': {
+            const filtered = getSavedConversations().filter((c) => c.id !== msg.id);
+            await context.globalState.update('antigravity.conversations', filtered);
+            if (activeConversationId === msg.id) {
+              activeConversationId = null;
+              chatHistory = [];
+            }
+            if (activeWebviewView) {
+              activeWebviewView.webview.postMessage({
+                type: 'conversationsList',
+                conversations: formatConversationsPayload(filtered),
+                activeId: activeConversationId,
+              });
+            }
+            break;
+          }
 
           case 'reindexCodebase':
             await vscode.commands.executeCommand('antigravity.reindexCodebase');
@@ -306,7 +572,7 @@ function activate(context) {
     const input = await vscode.window.showInputBox({
       prompt: 'Enter Ollama Server URL',
       value: ollamaHost,
-      placeHolder: 'http://192.168.1.34:11434 or http://localhost:11434'
+      placeHolder: 'http://127.0.0.1:11434 or http://localhost:11434'
     });
 
     if (input && input.trim()) {
@@ -320,6 +586,8 @@ function activate(context) {
 
   // Command: New Chat
   const newChatCmd = vscode.commands.registerCommand('antigravity.newChat', () => {
+    chatHistory = [];
+    activeConversationId = null;
     if (activeWebviewView) {
       activeWebviewView.webview.postMessage({ type: 'clearChat' });
     }
@@ -588,6 +856,7 @@ function registerInlineEditCommand(context) {
 // =========================================================================
 async function handleAgentLoop(goalText) {
   if (!activeWebviewView) return;
+  saveConversationTurn('user', goalText).catch(() => {});
 
   activeWebviewView.webview.postMessage({
     type: 'startAssistant',
@@ -742,28 +1011,84 @@ function executeAgentTool(toolName, args, workspaceRoot) {
       }
 
       // 3. Built-in Tools
+      const resolveContainedPath = (rawPath) => {
+        if (typeof rawPath !== 'string' || rawPath.includes('\0')) {
+          throw new Error('Access denied: Invalid path.');
+        }
+        const resolvedRoot = fs.existsSync(workspaceRoot)
+          ? fs.realpathSync(path.resolve(workspaceRoot))
+          : path.resolve(workspaceRoot);
+        const trimmed = rawPath.trim();
+        const candidate = path.isAbsolute(trimmed)
+          ? path.resolve(trimmed)
+          : path.resolve(resolvedRoot, trimmed || '.');
+        const isWithin = (rootP, targetP) => {
+          const r = process.platform === 'win32' ? rootP.toLowerCase() : rootP;
+          const t = process.platform === 'win32' ? targetP.toLowerCase() : targetP;
+          const rel = path.relative(r, t);
+          return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+        };
+        if (!isWithin(resolvedRoot, candidate)) {
+          throw new Error(`Access denied: Path "${rawPath}" is outside the authorized workspace.`);
+        }
+        if (fs.existsSync(candidate)) {
+          const realCandidate = fs.realpathSync(candidate);
+          if (!isWithin(resolvedRoot, realCandidate)) {
+            throw new Error(`Access denied: Symlink "${rawPath}" escapes the authorized workspace.`);
+          }
+          return realCandidate;
+        }
+        let current = path.dirname(candidate);
+        while (!fs.existsSync(current)) {
+          const parent = path.dirname(current);
+          if (parent === current) break;
+          current = parent;
+        }
+        if (fs.existsSync(current)) {
+          const realAncestor = fs.realpathSync(current);
+          if (!isWithin(resolvedRoot, realAncestor)) {
+            throw new Error(`Access denied: Parent directory for "${rawPath}" escapes the authorized workspace.`);
+          }
+        }
+        return candidate;
+      };
+
       if (toolName === 'execute_terminal' || toolName === 'run_command') {
         const cmd = args.command || args.CommandLine || args.cmd;
-        if (!cmd) return resolve('Error: command required');
-        exec(cmd, { cwd: workspaceRoot, timeout: 30000, maxBuffer: 1024 * 1024 * 4 }, (error, stdout, stderr) => {
-          if (error) {
-            return resolve(`Exit Code ${error.code}:\n${stderr || error.message}`);
+        if (!cmd || typeof cmd !== 'string' || !cmd.trim()) return resolve('Error: command required');
+        if (!vscode || !vscode.window || typeof vscode.window.showWarningMessage !== 'function') {
+          return resolve('Command execution denied: Approval UI is unavailable.');
+        }
+        vscode.window.showWarningMessage(
+          `Allow shell command execution?\n\nCommand: ${cmd}\nWorking Directory: ${workspaceRoot}`,
+          { modal: true },
+          'Approve and Run'
+        ).then((selection) => {
+          if (selection !== 'Approve and Run') {
+            return resolve('Command execution denied: User did not approve the command.');
           }
-          resolve(stdout || stderr || 'Command succeeded with zero output.');
+          exec(cmd, { cwd: workspaceRoot, timeout: 30000, maxBuffer: 1024 * 1024 * 4 }, (error, stdout, stderr) => {
+            if (error) {
+              return resolve(`Exit Code ${error.code}:\n${stderr || error.message}`);
+            }
+            resolve(stdout || stderr || 'Command succeeded with zero output.');
+          });
+        }, () => {
+          resolve('Command execution denied: Approval prompt failed.');
         });
       } else if (toolName === 'read_file' || toolName === 'view_file') {
-        const targetPath = path.resolve(workspaceRoot, args.path || args.AbsolutePath || args.file || '');
+        const targetPath = resolveContainedPath(args.path || args.AbsolutePath || args.file || '');
         if (!fs.existsSync(targetPath)) return resolve(`Error: File ${args.path || args.AbsolutePath || args.file} does not exist`);
         const content = fs.readFileSync(targetPath, 'utf8');
         resolve(content.substring(0, 10000));
       } else if (toolName === 'write_file' || toolName === 'write_to_file') {
-        const targetPath = path.resolve(workspaceRoot, args.path || args.TargetFile || args.file || '');
+        const targetPath = resolveContainedPath(args.path || args.TargetFile || args.file || '');
         const fileContent = args.content !== undefined ? args.content : (args.CodeContent !== undefined ? args.CodeContent : '');
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         fs.writeFileSync(targetPath, fileContent, 'utf8');
         resolve(`Successfully wrote ${Buffer.byteLength(fileContent)} bytes to ${args.path || args.TargetFile || args.file}`);
       } else if (toolName === 'replace_file_content') {
-        const targetPath = path.resolve(workspaceRoot, args.path || args.TargetFile || args.file || '');
+        const targetPath = resolveContainedPath(args.path || args.TargetFile || args.file || '');
         if (!fs.existsSync(targetPath)) return resolve(`Error: File does not exist for replacement: ${targetPath}`);
         const currentContent = fs.readFileSync(targetPath, 'utf8');
         const targetSnippet = args.targetContent || args.TargetContent || '';
@@ -776,7 +1101,7 @@ function executeAgentTool(toolName, args, workspaceRoot) {
         fs.writeFileSync(targetPath, updated, 'utf8');
         resolve(`Successfully replaced code block in ${args.path || args.TargetFile || args.file}`);
       } else if (toolName === 'list_dir') {
-        const targetDir = path.resolve(workspaceRoot, args.path || args.DirectoryPath || '.');
+        const targetDir = resolveContainedPath(args.path || args.DirectoryPath || '.');
         if (!fs.existsSync(targetDir)) return resolve(`Error: Directory ${args.path || args.DirectoryPath} not found`);
         const files = fs.readdirSync(targetDir);
         resolve(files.slice(0, 100).join('\n'));
@@ -803,8 +1128,29 @@ function updateStatusBar() {
   statusBarItem.tooltip = `Active Model: ${currentModel} | Reasoning: ${reasoningLevel.toUpperCase()} | Autocomplete: ${autoBadge} | Context: ${contextWindow} tokens`;
 }
 
+function getWorkspaceMeta() {
+  const wsFolder = vscode.workspace.workspaceFolders?.[0];
+  const workspaceName = wsFolder ? wsFolder.name : 'Workspace';
+  let gitBranch = 'main';
+  if (wsFolder) {
+    try {
+      const headPath = path.join(wsFolder.uri.fsPath, '.git', 'HEAD');
+      if (fs.existsSync(headPath)) {
+        const head = fs.readFileSync(headPath, 'utf8').trim();
+        if (head.startsWith('ref: refs/heads/')) {
+          gitBranch = head.replace('ref: refs/heads/', '');
+        } else if (head) {
+          gitBranch = head.slice(0, 7);
+        }
+      }
+    } catch {}
+  }
+  return { workspaceName, gitBranch };
+}
+
 function sendInitState() {
   if (activeWebviewView) {
+    const { workspaceName, gitBranch } = getWorkspaceMeta();
     activeWebviewView.webview.postMessage({
       type: 'initState',
       model: currentModel,
@@ -814,9 +1160,245 @@ function sendInitState() {
       temperature: temperature,
       visionHost: visionHost,
       enableAutocomplete: isAutocompleteEnabled,
-      activeMode: activeMode
+      activeMode: activeMode,
+      workspaceName,
+      gitBranch,
+      permissionPreset,
+      allowOutsideWorkspace,
+      skills: skillsLoader.listSkillNames ? skillsLoader.listSkillNames() : [],
+      rulesCount: rulesLoader.loadRules ? rulesLoader.loadRules().length : 0,
+      installedPlugins: extensionContext ? extensionContext.globalState.get('antigravity.installedPlugins', ['filesystem', 'chromium-vision', 'ollama-local']) : ['filesystem', 'chromium-vision', 'ollama-local'],
+      pluginAuth: extensionContext ? extensionContext.globalState.get('antigravity.pluginAuth', {}) : {},
+      pluginCatalog: pluginManager.PLUGIN_CATALOG,
+      mcpTools: mcpClient.getRegisteredTools ? mcpClient.getRegisteredTools().map((t) => t.name) : [],
     });
   }
+}
+
+let settingsPanel = null;
+
+function openAntigravitySettingsTab(context) {
+  if (settingsPanel) {
+    settingsPanel.reveal(vscode.ViewColumn.Active);
+    return;
+  }
+  settingsPanel = vscode.window.createWebviewPanel(
+    'antigravity.settingsTab',
+    'Antigravity Settings',
+    vscode.ViewColumn.Active,
+    { enableScripts: true }
+  );
+
+  const renderSettingsHtml = () => `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<style>
+  body { margin: 0; font-family: var(--vscode-font-family, system-ui, sans-serif); background: var(--vscode-editor-background, #18181b); color: var(--vscode-editor-foreground, #e4e4e7); display: flex; height: 100vh; }
+  .nav { width: 220px; border-right: 1px solid var(--vscode-panel-border, #27272a); padding: 24px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .nav-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #71717a; padding: 0 10px 8px; }
+  .nav-item { padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #a1a1aa; }
+  .nav-item.active, .nav-item:hover { background: rgba(255,255,255,0.07); color: #f4f4f5; }
+  .main { flex: 1; padding: 36px 48px; overflow-y: auto; max-width: 760px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  .sub { font-size: 13px; color: #a1a1aa; margin-bottom: 28px; }
+  .section-title { font-size: 14px; font-weight: 600; margin: 24px 0 6px; }
+  .section-desc { font-size: 12px; color: #8b8b99; margin-bottom: 14px; }
+  .card { background: rgba(255,255,255,0.03); border: 1px solid var(--vscode-panel-border, #27272a); border-radius: 8px; overflow: hidden; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); gap: 16px; }
+  .row:last-child { border-bottom: none; }
+  .row-label { font-size: 13px; font-weight: 500; }
+  .row-hint { font-size: 11.5px; color: #8b8b99; margin-top: 2px; }
+  select, input[type="text"], input[type="number"] { background: var(--vscode-input-background, #222228); color: var(--vscode-input-foreground, #e4e4e7); border: 1px solid var(--vscode-input-border, #3f3f46); border-radius: 5px; padding: 6px 10px; font-size: 12.5px; min-width: 190px; }
+  .save-bar { margin-top: 20px; display: flex; align-items: center; gap: 12px; }
+  .btn-primary { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 8px 16px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .status { font-size: 12px; color: #4ade80; }
+</style>
+</head>
+<body>
+  <div class="nav">
+    <div class="nav-title">Settings</div>
+    <div class="nav-item active" onclick="showTab('general', this)">General</div>
+    <div class="nav-item" onclick="showTab('models', this)">Models</div>
+    <div class="nav-item" onclick="showTab('network', this)">Network &amp; Browser</div>
+  </div>
+  <div class="main">
+    <div id="tab-general">
+      <h1>General</h1>
+      <div class="sub">Configure agent execution, queued message delivery, and permissions.</div>
+      <div class="section-title">Global Permissions</div>
+      <div class="section-desc">Configure global allowed and denied resource permissions.</div>
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="row-label">Permission preset</div>
+            <div class="row-hint">Controls whether terminal commands prompt for explicit approval.</div>
+          </div>
+          <select id="permissionPreset">
+            <option value="ask" ${permissionPreset === 'ask' ? 'selected' : ''}>Ask Every Time (Recommended)</option>
+            <option value="workspace" ${permissionPreset === 'workspace' ? 'selected' : ''}>Workspace Auto</option>
+            <option value="turbo" ${permissionPreset === 'turbo' ? 'selected' : ''}>Turbo</option>
+          </select>
+        </div>
+        <div class="row">
+          <div>
+            <div class="row-label">Outside-workspace file access</div>
+            <div class="row-hint">Strictly contained to workspace root by default for security.</div>
+          </div>
+          <select id="allowOutsideWorkspace">
+            <option value="false" ${!allowOutsideWorkspace ? 'selected' : ''}>Deny (Workspace Only)</option>
+            <option value="true" ${allowOutsideWorkspace ? 'selected' : ''}>Prompt Before Access</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-models" style="display:none;">
+      <h1>Models</h1>
+      <div class="sub">Configure local Ollama model, reasoning depth, and context window.</div>
+      <div class="card">
+        <div class="row">
+          <div><div class="row-label">Active Model</div></div>
+          <input type="text" id="model" value="${currentModel}" />
+        </div>
+        <div class="row">
+          <div><div class="row-label">Reasoning Level</div></div>
+          <select id="reasoningLevel">
+            <option value="low" ${reasoningLevel === 'low' ? 'selected' : ''}>Low (Fast)</option>
+            <option value="medium" ${reasoningLevel === 'medium' ? 'selected' : ''}>Medium (Balanced)</option>
+            <option value="high" ${reasoningLevel === 'high' ? 'selected' : ''}>High (Deep)</option>
+          </select>
+        </div>
+        <div class="row">
+          <div><div class="row-label">Context Window</div></div>
+          <input type="number" id="contextWindow" value="${contextWindow}" />
+        </div>
+        <div class="row">
+          <div><div class="row-label">Temperature</div></div>
+          <input type="number" step="0.1" id="temperature" value="${temperature}" />
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-network" style="display:none;">
+      <h1>Network &amp; Browser</h1>
+      <div class="sub">Configure local Ollama endpoint and Chromium Vision sidecar URL.</div>
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="row-label">Ollama Host URL</div>
+            <div class="row-hint">e.g. http://127.0.0.1:11434 or http://192.168.1.34:11434</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="text" id="ollamaHost" value="${ollamaHost}" />
+            <button class="btn-primary" style="background:#3f3f46;" onclick="testOllama()">Test</button>
+          </div>
+        </div>
+        <div class="row">
+          <div><div class="row-label">Chromium Vision URL</div></div>
+          <input type="text" id="visionHost" value="${visionHost}" />
+        </div>
+      </div>
+    </div>
+
+    <div class="save-bar">
+      <button class="btn-primary" onclick="save()">Save &amp; Apply Settings</button>
+      <span id="status" class="status"></span>
+    </div>
+  </div>
+  <script>
+    const vscode = acquireVsCodeApi();
+    function showTab(name, el) {
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+      el.classList.add('active');
+      ['general', 'models', 'network'].forEach(t => {
+        document.getElementById('tab-' + t).style.display = t === name ? 'block' : 'none';
+      });
+    }
+    function testOllama() {
+      const host = document.getElementById('ollamaHost').value.trim();
+      document.getElementById('status').textContent = 'Testing...';
+      vscode.postMessage({ command: 'testOllamaHost', host });
+    }
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'ollamaTestResult') {
+        document.getElementById('status').textContent = e.data.message;
+      }
+    });
+    function save() {
+      vscode.postMessage({
+        command: 'saveAllSettings',
+        settings: {
+          permissionPreset: document.getElementById('permissionPreset').value,
+          allowOutsideWorkspace: document.getElementById('allowOutsideWorkspace').value === 'true',
+          model: document.getElementById('model').value.trim(),
+          reasoningLevel: document.getElementById('reasoningLevel').value,
+          contextWindow: Number(document.getElementById('contextWindow').value) || 32768,
+          temperature: Number(document.getElementById('temperature').value) || 0.2,
+          host: document.getElementById('ollamaHost').value.trim() || 'http://127.0.0.1:11434',
+          visionHost: document.getElementById('visionHost').value.trim() || 'http://localhost:5050'
+        }
+      });
+      document.getElementById('status').textContent = '✓ Saved';
+      setTimeout(() => { document.getElementById('status').textContent = ''; }, 2000);
+    }
+  </script>
+</body>
+</html>`;
+
+  settingsPanel.webview.html = renderSettingsHtml();
+  settingsPanel.webview.onDidReceiveMessage(async (msg) => {
+    if (msg.command === 'testOllamaHost' && msg.host) {
+      try {
+        const clean = msg.host.replace(/\/+$/, '');
+        const res = await fetch(`${clean}/api/tags`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const count = (data.models || []).length;
+        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', message: `✓ Connected (${count} models)` });
+      } catch (err) {
+        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', message: `✕ Failed: ${err.message}` });
+      }
+      return;
+    }
+    if (msg.command === 'saveAllSettings' && msg.settings) {
+      const s = msg.settings;
+      permissionPreset = s.permissionPreset || 'ask';
+      allowOutsideWorkspace = !!s.allowOutsideWorkspace;
+      currentModel = s.model || currentModel;
+      reasoningLevel = s.reasoningLevel || reasoningLevel;
+      contextWindow = s.contextWindow || contextWindow;
+      temperature = s.temperature ?? temperature;
+      ollamaHost = s.host || ollamaHost;
+      visionHost = s.visionHost || visionHost;
+
+      await context.globalState.update('antigravity.permissionPreset', permissionPreset);
+      await context.globalState.update('antigravity.allowOutsideWorkspace', allowOutsideWorkspace);
+      await context.globalState.update('antigravity.currentModel', currentModel);
+      await context.globalState.update('antigravity.reasoningLevel', reasoningLevel);
+      await context.globalState.update('antigravity.contextWindow', contextWindow);
+      await context.globalState.update('antigravity.temperature', temperature);
+      await context.globalState.update('antigravity.ollamaHost', ollamaHost);
+      await context.globalState.update('antigravity.visionHost', visionHost);
+
+      const cfg = vscode.workspace.getConfiguration('antigravity');
+      await cfg.update('ollamaHost', ollamaHost, vscode.ConfigurationTarget.Global);
+      await cfg.update('defaultModel', currentModel, vscode.ConfigurationTarget.Global);
+      await cfg.update('reasoningLevel', reasoningLevel, vscode.ConfigurationTarget.Global);
+      await cfg.update('contextWindow', contextWindow, vscode.ConfigurationTarget.Global);
+      await cfg.update('temperature', temperature, vscode.ConfigurationTarget.Global);
+      await cfg.update('visionHost', visionHost, vscode.ConfigurationTarget.Global);
+
+      updateStatusBar();
+      sendInitState();
+      vscode.window.showInformationMessage(`Antigravity Settings saved & applied (Host: ${ollamaHost})`);
+    }
+  });
+
+  settingsPanel.onDidDispose(() => {
+    settingsPanel = null;
+  });
 }
 
 function sendActiveContext() {
@@ -942,8 +1524,9 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
     }
   }
 
-  // Workspace Codebase Knowledge Search
-  const codeMatches = codebaseIndexer.search(userPrompt, 3);
+  // Workspace Codebase Knowledge Search (skip for short greetings / conversational turns)
+  const isGreetingOrShort = userPrompt.trim().length < 12 || /^(hi|hello|hey|ok|okay|thanks|thank you|bye)[!.\s]*$/i.test(userPrompt.trim());
+  const codeMatches = isGreetingOrShort ? [] : codebaseIndexer.search(userPrompt, 3);
   if (codeMatches && codeMatches.length > 0) {
     const codebaseSummary = codeMatches
       .map((m) => `[File: ${m.relPath}] (Symbols: ${m.symbols.join(', ') || 'N/A'})\n\`\`\`${m.ext.replace('.', '')}\n${m.snippet}\n\`\`\``)
@@ -988,12 +1571,18 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
     if (systemGuidance) {
       messages.push({ role: 'system', content: systemGuidance });
     }
+    messages.push(...chatHistory);
 
     const userMessageObj = { role: 'user', content: contextPrompt };
     if (attachedImageB64) {
       userMessageObj.images = [attachedImageB64];
     }
     messages.push(userMessageObj);
+    chatHistory.push({ role: 'user', content: contextPrompt });
+    if (chatHistory.length > 40) {
+      chatHistory = chatHistory.slice(-40);
+    }
+    saveConversationTurn('user', userPrompt).catch(() => {});
 
     const payload = JSON.stringify({
       model: currentModel,
@@ -1033,6 +1622,7 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
         }
 
         let buffer = '';
+        let fullAssistantReply = '';
         res.on('data', (chunk) => {
           buffer += chunk.toString('utf-8');
           const lines = buffer.split('\n');
@@ -1044,6 +1634,9 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
             try {
               const parsed = JSON.parse(trimmed);
               const token = parsed.message?.content || '';
+              if (token) {
+                fullAssistantReply += token;
+              }
               if (token && activeWebviewView) {
                 activeWebviewView.webview.postMessage({
                   type: 'chunk',
@@ -1055,6 +1648,13 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
         });
 
         res.on('end', () => {
+          if (fullAssistantReply) {
+            chatHistory.push({ role: 'assistant', content: fullAssistantReply });
+            if (chatHistory.length > 40) {
+              chatHistory = chatHistory.slice(-40);
+            }
+            saveConversationTurn('assistant', fullAssistantReply).catch(() => {});
+          }
           if (activeWebviewView) {
             activeWebviewView.webview.postMessage({ type: 'done' });
           }
@@ -1097,33 +1697,33 @@ function getHtmlForWebview(webview, extensionUri) {
   <link rel="stylesheet" href="${cssUri}">
 </head>
 <body>
-  <!-- Header Bar (Responsive Two-Tier) -->
+  <!-- Top Header Bar (Antigravity Style) -->
   <div class="cascade-header">
     <div class="header-top-row">
       <div class="brand">
-        <img src="${iconUri}" class="brand-icon" alt="icon" />
-        <span>Antigravity Cascade</span>
+        <button class="icon-btn" id="sidebarToggleBtn" onclick="toggleSidebarDrawer()" title="Toggle Conversations Sidebar">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zm0 1v10h3.5V3H2zm4.5 0v10H14V3H6.5z"/></svg>
+        </button>
+        <button class="icon-btn" id="searchHistoryBtn" onclick="toggleHistoryDrawer()" title="Search Conversations">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85zm-5.242.656a5 5 0 1 1 0-10 5 5 0 0 1 0 10z"/></svg>
+        </button>
+        <span id="activeConvTitle" class="active-conv-title">New Conversation</span>
       </div>
       <div class="header-actions">
         <!-- Mode Switcher (Chat vs Agent vs Canvas) -->
         <div class="mode-pill-group" title="Switch between Chat, Agent, and Visual Canvas">
-          <button class="mode-btn ${activeMode === 'chat' ? 'active' : ''}" onclick="setAssistantMode('chat')">💬 Chat</button>
-          <button class="mode-btn ${activeMode === 'agent' ? 'active' : ''}" onclick="setAssistantMode('agent')">🤖 Agent</button>
-          <button class="mode-btn ${activeMode === 'canvas' ? 'active' : ''}" onclick="setAssistantMode('canvas')">🎨 Canvas</button>
+          <button class="mode-btn ${activeMode === 'chat' ? 'active' : ''}" onclick="setAssistantMode('chat')">Chat</button>
+          <button class="mode-btn ${activeMode === 'agent' ? 'active' : ''}" onclick="setAssistantMode('agent')">Agent</button>
+          <button class="mode-btn ${activeMode === 'canvas' ? 'active' : ''}" onclick="setAssistantMode('canvas')">Canvas</button>
         </div>
 
-        <!-- Vision Action Button -->
-        <button class="icon-btn" onclick="promptVision()" title="Chromium Vision Inspect Webpage">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        </button>
-
-        <!-- Settings Drawer Button -->
-        <button class="icon-btn" onclick="toggleSettingsDrawer()" title="Antigravity Settings">
+        <!-- Settings Tab Button -->
+        <button class="icon-btn" onclick="openSettingsTab()" title="Antigravity Settings">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
 
         <!-- New Chat Button -->
-        <button class="icon-btn" onclick="newChat()" title="New Chat Session">
+        <button class="icon-btn" onclick="newChat()" title="New Conversation">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
@@ -1146,7 +1746,68 @@ function getHtmlForWebview(webview, extensionUri) {
     </div>
   </div>
 
+  <!-- Left Slide-Over Sidebar (Antigravity Conversations & Plugins) -->
+  <div id="sidebar-backdrop" class="sidebar-backdrop" style="display:none;" onclick="if (event.target === this) toggleSidebarDrawer(false)">
+    <div id="sidebar-drawer" class="sidebar-drawer">
+      <div class="sidebar-top">
+        <button class="icon-btn" onclick="toggleSidebarDrawer(false)" title="Close Sidebar">✕</button>
+      </div>
+      <div class="sidebar-nav-actions">
+        <button class="sidebar-nav-btn" onclick="newChat(); toggleSidebarDrawer(false);">
+          <span>+</span><span>New Conversation</span>
+        </button>
+        <button class="sidebar-nav-btn" onclick="openPluginsView(); toggleSidebarDrawer(false);">
+          <span>🧩</span><span>Plugins</span>
+        </button>
+      </div>
+      <div class="sidebar-section-header">
+        <span>Conversations</span>
+        <button class="icon-btn" onclick="toggleHistoryDrawer(); toggleSidebarDrawer(false);" title="Search Conversations">🔍</button>
+      </div>
+      <div id="sidebar-conversations-list" class="sidebar-conversations-list"></div>
+      <div class="sidebar-bottom">
+        <button class="sidebar-nav-btn" onclick="openSettingsTab(); toggleSidebarDrawer(false);">
+          <span>⚙️</span><span>Settings</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Customizations / Plugins Overlay View -->
+  <div id="plugins-view" class="plugins-view" style="display:none;">
+    <div class="plugins-header">
+      <span>Customizations</span>
+      <div class="plugins-tabs">
+        <button class="plugins-tab-btn active" id="pluginsTabMarketplace" onclick="switchPluginsTab('marketplace')">Marketplace</button>
+        <button class="plugins-tab-btn" id="pluginsTabInstalled" onclick="switchPluginsTab('installed')">Installed</button>
+        <button class="icon-btn" onclick="closePluginsView()">✕</button>
+      </div>
+    </div>
+    <div class="plugins-search-wrap">
+      <input type="text" id="plugins-search" placeholder="Search customizations..." oninput="renderPluginsList(this.value)" />
+    </div>
+    <div id="plugins-list" class="plugins-list"></div>
+  </div>
+
   <!-- Settings Drawer / Modal -->
+  <!-- Antigravity Conversations Quick-Switcher Modal -->
+  <div id="history-drawer" class="history-modal-backdrop" style="display:none;" onclick="if (event.target === this) toggleHistoryDrawer(false)">
+    <div class="history-modal">
+      <div class="history-search-header">
+        <span class="history-search-icon">🔍</span>
+        <input type="text" id="history-search" placeholder="Search conversations by title, workspace, or content..." oninput="filterConversations(this.value)" onkeydown="handleHistoryKeydown(event)" />
+        <button class="history-new-btn" onclick="newChat(); toggleHistoryDrawer(false);">+ New Chat</button>
+        <button class="icon-btn" onclick="toggleHistoryDrawer(false)" title="Close (Esc)">✕</button>
+      </div>
+      <div id="history-list" class="history-list"></div>
+      <div class="history-footer">
+        <span>↑↓ Navigate</span>
+        <span>↵ Open</span>
+        <span>Esc Close</span>
+      </div>
+    </div>
+  </div>
+
   <div class="settings-drawer" id="settingsDrawer" style="display:none;">
     <div class="drawer-header">
       <div class="drawer-title">
@@ -1331,31 +1992,9 @@ function getHtmlForWebview(webview, extensionUri) {
 
   <!-- Chat Scroll Area -->
   <div class="chat-container" id="chatContainer">
-    <div class="message-row assistant-row">
-      <div class="assistant-bubble markdown-body">
-        <div class="msg-header">
-          <span class="msg-model-tag">✨ Antigravity Cascade</span>
-        </div>
-        <p>Welcome to <strong>Antigravity Cascade</strong>! Powered by local Ollama & Chromium Vision Subagent.</p>
-        <div class="welcome-feature-grid">
-          <div class="feature-card">
-            <div class="feature-title">⌨️ Antigravity Tab</div>
-            <div class="feature-desc">Ghost-text autocomplete as you type code in the editor. Press <strong>Tab</strong> to accept.</div>
-          </div>
-          <div class="feature-card">
-            <div class="feature-title">⚡ Inline Edit (Ctrl+I)</div>
-            <div class="feature-desc">Highlight any code in your editor, press <strong>Ctrl+I</strong> to refactor or edit inline.</div>
-          </div>
-          <div class="feature-card">
-            <div class="feature-title">🤖 Agent Auto-Pilot</div>
-            <div class="feature-desc">Toggle <strong>Agent</strong> mode to execute terminal commands and multi-step file tasks.</div>
-          </div>
-          <div class="feature-card">
-            <div class="feature-title">🌐 Chromium Vision</div>
-            <div class="feature-desc">Unlimited local Chromium inspects. Type <code>@browser http://localhost:3000</code>.</div>
-          </div>
-        </div>
-      </div>
+    <div class="ag-welcome-screen" id="welcomeScreen">
+      <img src="${iconUri}" class="ag-welcome-logo" alt="Antigravity" />
+      <h2 class="ag-welcome-title">Hey Developer, what should we build today?</h2>
     </div>
   </div>
 
@@ -1377,12 +2016,16 @@ function getHtmlForWebview(webview, extensionUri) {
     </div>
 
     <div class="input-box-wrapper">
-      <textarea id="chatInput" class="chat-input" rows="1" placeholder="Ask anything, @browser <url>, or switch to Agent mode..."></textarea>
+      <div class="composer-meta-chips">
+        <span class="composer-chip" title="Active Workspace">📁 <span id="wsNameChip">Workspace</span></span>
+        <span class="composer-chip" title="Current Git Branch">⎇ <span id="gitBranchChip">main</span></span>
+      </div>
+      <textarea id="chatInput" class="chat-input" rows="1" placeholder="Ask anything, @ to mention, / for actions"></textarea>
       <div class="input-toolbar">
+        <button class="icon-btn" onclick="promptVision()" title="Inspect Webpage / Attach">+</button>
         <span class="input-hints">Enter to send, Shift+Enter for newline</span>
         <button id="sendBtn" class="send-btn">
-          <span>Send</span>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+          <span>→</span>
         </button>
       </div>
     </div>

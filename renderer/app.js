@@ -28,7 +28,7 @@ let pendingApprovals = new Map();
 
 // Configuration
 const config = {
-  host: 'http://192.168.1.34:11434',
+  host: 'http://127.0.0.1:11434',
   model: 'deepseek-r1:14b',
   contextWindow: 32768,
   autoApproveReadOnly: true,

@@ -7,7 +7,9 @@
     "antigravity-local": "./bin/antigravity-local"
   },
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "sync:distros": "node scripts/sync-distros.js",
+    "test": "node antigravity-source/test-all.js && node tests/security.test.js && node tests/plugins.test.js"
   },
   "author": "Local Developer",
   "license": "MIT",

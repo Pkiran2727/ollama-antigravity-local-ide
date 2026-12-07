@@ -50,7 +50,7 @@ Google Antigravity & Cursor రూపొందించిన అధికార
 - **Reasoning Effort:** Low / Medium / High
 - **Context Window:** 8K, 16K, 32K, 64K, 128K టోకెన్స్
 - **Temperature Slider:** 0.0 (ఖచ్చితమైన కోడ్) నుండి 1.0 (క్రియేటివ్) వరకు
-- **Ollama Server Endpoint:** `http://192.168.1.34:11434`
+- **Ollama Server Endpoint:** `http://127.0.0.1:11434`
 - **Vision Subagent Endpoint:** `http://localhost:5050`
 - **Free MCP Servers Status:** Filesystem, Git, Fetch, Chromium Vision, Inline Edit, Agent Loop
 
