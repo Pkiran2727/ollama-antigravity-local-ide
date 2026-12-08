@@ -29,21 +29,39 @@ let pendingApprovals = new Map();
 // Configuration
 const config = {
   host: 'http://127.0.0.1:11434',
-  model: 'deepseek-r1:14b',
+  model: '',
   contextWindow: 32768,
   autoApproveReadOnly: true,
   autoApproveWrite: false,
   autoApproveTerminal: false
 };
 
+function updateHeaderTag() {
+  const tag = document.getElementById('model-tag');
+  if (!tag) return;
+  let hostLabel = config.host;
+  try {
+    hostLabel = new URL(config.host).host;
+  } catch {}
+  tag.textContent = `${config.model || 'No model selected'} @ ${hostLabel}`;
+}
+
 // Initialize
 async function init() {
   currentWorkspace = await api.getWorkspace();
   workspaceDisplay.textContent = currentWorkspace;
+
+  const savedCfg = await api.getOllamaConfig();
+  if (savedCfg) {
+    if (savedCfg.ollamaBaseUrl) config.host = savedCfg.ollamaBaseUrl;
+    if (savedCfg.selectedModel) config.model = savedCfg.selectedModel;
+  }
+  updateHeaderTag();
+
   await loadFileTree();
 
   setupEventListeners();
-  logTerminal(`Antigravity Standalone IDE ready.\nOllama Host: ${config.host}\nModel: ${config.model}`);
+  logTerminal(`Antigravity Standalone IDE ready.\nOllama Host: ${config.host}\nModel: ${config.model || '(none selected)'}`);
 }
 
 async function loadFileTree(subDir = '') {
@@ -414,6 +432,103 @@ function setupEventListeners() {
       e.preventDefault();
       submitAgentPrompt();
     }
+  });
+
+  // Settings Modal & Activity Bar Tab
+  const settingsModal = document.getElementById('ollama-settings-modal');
+  const urlInput = document.getElementById('ollama-url-input');
+  const modelSelect = document.getElementById('ollama-model-select');
+  const statusEl = document.getElementById('ollama-connection-status');
+  const warnEl = document.getElementById('ollama-nonloopback-warning');
+  const modelWarnEl = document.getElementById('ollama-model-warning');
+
+  const openSettingsModal = async () => {
+    urlInput.value = config.host;
+    if (config.model && !Array.from(modelSelect.options).some((o) => o.value === config.model)) {
+      const opt = document.createElement('option');
+      opt.value = config.model;
+      opt.textContent = config.model;
+      modelSelect.appendChild(opt);
+    }
+    modelSelect.value = config.model || '';
+    settingsModal.style.display = 'flex';
+  };
+
+  document.querySelectorAll('.nav-tab[data-tab="settings"]').forEach((btn) => {
+    btn.addEventListener('click', openSettingsModal);
+  });
+  const headerPill = document.getElementById('header-connection-pill');
+  if (headerPill) headerPill.addEventListener('click', openSettingsModal);
+  document.getElementById('close-ollama-settings-btn').addEventListener('click', () => {
+    settingsModal.style.display = 'none';
+  });
+
+  const runTestAndPopulate = async (targetUrl) => {
+    statusEl.textContent = 'Status: Testing connection...';
+    modelWarnEl.style.display = 'none';
+    const res = await api.testOllamaConnection(targetUrl);
+    warnEl.style.display = res.warning ? 'block' : 'none';
+    statusEl.textContent = `Status: ${res.status} — ${res.message}`;
+    if (res.ok) {
+      const prevModel = modelSelect.value || config.model;
+      modelSelect.innerHTML = '';
+      if (res.models.length === 0) {
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '-- No models installed --';
+        modelSelect.appendChild(emptyOpt);
+      } else {
+        for (const m of res.models) {
+          const opt = document.createElement('option');
+          opt.value = m.name;
+          opt.textContent = m.name;
+          modelSelect.appendChild(opt);
+        }
+        const stillExists = res.models.some((m) => m.name === prevModel);
+        if (prevModel && stillExists) {
+          modelSelect.value = prevModel;
+        } else if (prevModel && !stillExists) {
+          modelWarnEl.textContent = `Warning: Previously selected model "${prevModel}" is unavailable on this server. Please select another model.`;
+          modelWarnEl.style.display = 'block';
+        }
+      }
+    }
+    return res;
+  };
+
+  document.getElementById('ollama-test-btn').addEventListener('click', () => runTestAndPopulate(urlInput.value));
+  document.getElementById('ollama-refresh-models-btn').addEventListener('click', () => runTestAndPopulate(urlInput.value));
+
+  document.getElementById('ollama-reset-btn').addEventListener('click', async () => {
+    const res = await api.resetOllamaConfig();
+    if (res.ok) {
+      config.host = res.config.ollamaBaseUrl;
+      config.model = res.config.selectedModel || '';
+      urlInput.value = config.host;
+      modelSelect.value = config.model;
+      warnEl.style.display = 'none';
+      modelWarnEl.style.display = 'none';
+      statusEl.textContent = `Status: Reset to default (${config.host})`;
+      updateHeaderTag();
+    }
+  });
+
+  document.getElementById('ollama-save-btn').addEventListener('click', async () => {
+    const res = await api.saveOllamaConfig({
+      ollamaBaseUrl: urlInput.value,
+      selectedModel: modelSelect.value || config.model,
+    });
+    if (!res.ok) {
+      statusEl.textContent = `Status: Invalid URL — ${res.error}`;
+      return;
+    }
+    config.host = res.config.ollamaBaseUrl;
+    config.model = res.config.selectedModel || '';
+    urlInput.value = config.host;
+    warnEl.style.display = res.warning ? 'block' : 'none';
+    statusEl.textContent = `Status: Saved (${config.host})`;
+    updateHeaderTag();
+    logTerminal(`Ollama configuration updated: ${config.host} (Model: ${config.model || 'none'})`);
   });
 
   // Ctrl+S shortcut to save file

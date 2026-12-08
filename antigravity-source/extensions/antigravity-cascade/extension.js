@@ -10,6 +10,9 @@ const { DiffManager } = require('./diffManager');
 const { repairToolCallJson } = require('./jsonRepair');
 const { McpClient } = require('./mcpClient');
 const pluginManager = require('./pluginManager');
+const ollamaConfig = require('./ollamaConfig');
+
+let activeCascadeTestController = null;
 const { RulesLoader } = require('./rulesLoader');
 const { SkillsLoader } = require('./skillsLoader');
 
@@ -124,10 +127,11 @@ function activate(context) {
     }
   });
 
-  // Load settings from config or globalState
+  // Load settings from shared user-level config, globalState, or VS Code config
   const config = vscode.workspace.getConfiguration('antigravity');
-  ollamaHost = context.globalState.get('antigravity.ollamaHost') || config.get('ollamaHost') || 'http://127.0.0.1:11434';
-  currentModel = context.globalState.get('antigravity.currentModel') || config.get('defaultModel') || 'deepseek-r1:14b';
+  const sharedOllama = ollamaConfig.loadOllamaConfig();
+  ollamaHost = sharedOllama.ollamaBaseUrl || context.globalState.get('antigravity.ollamaHost') || config.get('ollamaHost') || ollamaConfig.DEFAULT_OLLAMA_BASE_URL;
+  currentModel = sharedOllama.selectedModel || context.globalState.get('antigravity.currentModel') || config.get('defaultModel') || '';
   reasoningLevel = context.globalState.get('antigravity.reasoningLevel') || config.get('reasoningLevel') || 'medium';
   contextWindow = context.globalState.get('antigravity.contextWindow') || config.get('contextWindow') || 32768;
   temperature = context.globalState.get('antigravity.temperature') || config.get('temperature') || 0.2;
@@ -527,6 +531,7 @@ function activate(context) {
       if (picked && picked.rawName) {
         currentModel = picked.rawName;
         await context.globalState.update('antigravity.currentModel', currentModel);
+        ollamaConfig.saveOllamaConfig({ ollamaBaseUrl: ollamaHost, selectedModel: currentModel });
         updateStatusBar();
         sendInitState();
         vscode.window.showInformationMessage(`Switched model to: ${currentModel}`);
@@ -576,9 +581,18 @@ function activate(context) {
     });
 
     if (input && input.trim()) {
-      ollamaHost = input.trim();
+      const check = ollamaConfig.validateAndNormalizeOllamaUrl(input);
+      if (!check.valid) {
+        vscode.window.showErrorMessage(check.error);
+        return;
+      }
+      ollamaHost = check.normalizedUrl;
       await context.globalState.update('antigravity.ollamaHost', ollamaHost);
+      ollamaConfig.saveOllamaConfig({ ollamaBaseUrl: ollamaHost, selectedModel: currentModel });
       sendInitState();
+      if (check.warning) {
+        vscode.window.showWarningMessage(check.warning);
+      }
       vscode.window.showInformationMessage(`Ollama server updated to ${ollamaHost}`);
     }
   });
@@ -1282,28 +1296,47 @@ function openAntigravitySettingsTab(context) {
     </div>
 
     <div id="tab-network" style="display:none;">
-      <h1>Network &amp; Browser</h1>
-      <div class="sub">Configure local Ollama endpoint and Chromium Vision sidecar URL.</div>
+      <h1>Ollama Server Connection</h1>
+      <div class="sub">Configure your local or private-network Ollama server URL, test connectivity, and select an installed model.</div>
       <div class="card">
         <div class="row">
+          <div style="flex:1;">
+            <div class="row-label">Ollama Server URL / IP Address</div>
+            <div class="row-hint">e.g. http://127.0.0.1:11434, http://192.168.1.50:11434, http://my-ollama-server:11434</div>
+          </div>
+          <input type="text" id="ollamaHost" value="${ollamaHost}" />
+        </div>
+        <div id="nonLoopbackWarn" style="display:none; padding:10px 16px; background:rgba(245,158,11,0.12); color:#fcd34d; font-size:12px; border-bottom:1px solid #27272a;">
+          Your prompts and relevant application data may be sent to the configured Ollama server. Only connect to a server you trust.
+        </div>
+        <div class="row">
           <div>
-            <div class="row-label">Ollama Host URL</div>
-            <div class="row-hint">e.g. http://127.0.0.1:11434 or http://192.168.1.34:11434</div>
+            <div class="row-label">Installed Model</div>
+            <div class="row-hint">Populated dynamically from the configured Ollama server.</div>
           </div>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="text" id="ollamaHost" value="${ollamaHost}" />
-            <button class="btn-primary" style="background:#3f3f46;" onclick="testOllama()">Test</button>
-          </div>
+          <select id="modelSelect">
+            <option value="${currentModel}">${currentModel || '-- Click Refresh Models --'}</option>
+          </select>
+        </div>
+        <div id="modelMissingWarn" style="display:none; padding:8px 16px; color:#fca5a5; font-size:12px; border-bottom:1px solid #27272a;"></div>
+        <div class="row">
+          <div><div class="row-label">Connection Status</div></div>
+          <span id="connStatus" style="font-size:12px; color:#a1a1aa;">Not connected</span>
         </div>
         <div class="row">
           <div><div class="row-label">Chromium Vision URL</div></div>
           <input type="text" id="visionHost" value="${visionHost}" />
         </div>
       </div>
+      <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn-primary" style="background:#3f3f46;" onclick="testOllama()">Test Connection</button>
+        <button class="btn-primary" style="background:#3f3f46;" onclick="refreshModels()">Refresh Models</button>
+        <button class="btn-primary" style="background:#3f3f46;" onclick="resetDefaults()">Reset to Default</button>
+      </div>
     </div>
 
     <div class="save-bar">
-      <button class="btn-primary" onclick="save()">Save &amp; Apply Settings</button>
+      <button class="btn-primary" onclick="save()">Save Settings</button>
       <span id="status" class="status"></span>
     </div>
   </div>
@@ -1318,21 +1351,76 @@ function openAntigravitySettingsTab(context) {
     }
     function testOllama() {
       const host = document.getElementById('ollamaHost').value.trim();
-      document.getElementById('status').textContent = 'Testing...';
+      document.getElementById('connStatus').textContent = 'Testing connection...';
+      document.getElementById('modelMissingWarn').style.display = 'none';
       vscode.postMessage({ command: 'testOllamaHost', host });
     }
+    function refreshModels() {
+      testOllama();
+    }
+    function resetDefaults() {
+      vscode.postMessage({ command: 'resetOllamaDefaults' });
+    }
     window.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'ollamaTestResult') {
-        document.getElementById('status').textContent = e.data.message;
+      const d = e.data;
+      if (!d) return;
+      if (d.type === 'ollamaTestResult') {
+        document.getElementById('connStatus').textContent = d.status + ' — ' + d.message;
+        document.getElementById('nonLoopbackWarn').style.display = d.warning ? 'block' : 'none';
+        if (d.ok && Array.isArray(d.models)) {
+          const sel = document.getElementById('modelSelect');
+          const prev = sel.value || document.getElementById('model').value.trim();
+          sel.innerHTML = '';
+          if (d.models.length === 0) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '-- No models installed --';
+            sel.appendChild(opt);
+          } else {
+            d.models.forEach(m => {
+              const opt = document.createElement('option');
+              opt.value = m.name;
+              opt.textContent = m.name;
+              sel.appendChild(opt);
+            });
+            const exists = d.models.some(m => m.name === prev);
+            if (prev && exists) {
+              sel.value = prev;
+              document.getElementById('model').value = prev;
+            } else if (prev && !exists) {
+              document.getElementById('modelMissingWarn').textContent = 'Selected model "' + prev + '" is unavailable on this server. Please choose another model.';
+              document.getElementById('modelMissingWarn').style.display = 'block';
+            }
+          }
+        }
+      } else if (d.type === 'ollamaResetResult') {
+        document.getElementById('ollamaHost').value = d.ollamaBaseUrl;
+        document.getElementById('model').value = '';
+        document.getElementById('modelSelect').innerHTML = '<option value="">-- Click Refresh Models --</option>';
+        document.getElementById('nonLoopbackWarn').style.display = 'none';
+        document.getElementById('modelMissingWarn').style.display = 'none';
+        document.getElementById('connStatus').textContent = 'Reset to default (' + d.ollamaBaseUrl + ')';
+      } else if (d.type === 'ollamaSaveError') {
+        document.getElementById('connStatus').textContent = 'Invalid URL — ' + d.error;
+        document.getElementById('status').textContent = '';
+      } else if (d.type === 'ollamaSaveSuccess') {
+        document.getElementById('ollamaHost').value = d.host;
+        document.getElementById('nonLoopbackWarn').style.display = d.warning ? 'block' : 'none';
+        document.getElementById('status').textContent = '✓ Saved';
+        setTimeout(() => { document.getElementById('status').textContent = ''; }, 2500);
       }
     });
     function save() {
+      const selModel = document.getElementById('modelSelect').value;
+      const textModel = document.getElementById('model').value.trim();
+      const chosenModel = selModel || textModel;
+      if (chosenModel) document.getElementById('model').value = chosenModel;
       vscode.postMessage({
         command: 'saveAllSettings',
         settings: {
           permissionPreset: document.getElementById('permissionPreset').value,
           allowOutsideWorkspace: document.getElementById('allowOutsideWorkspace').value === 'true',
-          model: document.getElementById('model').value.trim(),
+          model: chosenModel,
           reasoningLevel: document.getElementById('reasoningLevel').value,
           contextWindow: Number(document.getElementById('contextWindow').value) || 32768,
           temperature: Number(document.getElementById('temperature').value) || 0.2,
@@ -1340,8 +1428,6 @@ function openAntigravitySettingsTab(context) {
           visionHost: document.getElementById('visionHost').value.trim() || 'http://localhost:5050'
         }
       });
-      document.getElementById('status').textContent = '✓ Saved';
-      setTimeout(() => { document.getElementById('status').textContent = ''; }, 2000);
     }
   </script>
 </body>
@@ -1349,29 +1435,56 @@ function openAntigravitySettingsTab(context) {
 
   settingsPanel.webview.html = renderSettingsHtml();
   settingsPanel.webview.onDidReceiveMessage(async (msg) => {
-    if (msg.command === 'testOllamaHost' && msg.host) {
+    if (msg.command === 'testOllamaHost') {
+      if (activeCascadeTestController) activeCascadeTestController.abort();
+      activeCascadeTestController = new AbortController();
+      const ctrl = activeCascadeTestController;
       try {
-        const clean = msg.host.replace(/\/+$/, '');
-        const res = await fetch(`${clean}/api/tags`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const count = (data.models || []).length;
-        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', message: `✓ Connected (${count} models)` });
-      } catch (err) {
-        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', message: `✕ Failed: ${err.message}` });
+        const result = await ollamaConfig.testOllamaConnection(msg.host, {
+          timeoutMs: 5000,
+          signal: ctrl.signal,
+        });
+        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', ...result });
+      } finally {
+        if (activeCascadeTestController === ctrl) activeCascadeTestController = null;
       }
+      return;
+    }
+    if (msg.command === 'resetOllamaDefaults') {
+      const reset = ollamaConfig.resetOllamaConfig();
+      ollamaHost = reset.ollamaBaseUrl;
+      currentModel = reset.selectedModel || '';
+      await context.globalState.update('antigravity.ollamaHost', ollamaHost);
+      await context.globalState.update('antigravity.currentModel', currentModel);
+      const cfg = vscode.workspace.getConfiguration('antigravity');
+      await cfg.update('ollamaHost', ollamaHost, vscode.ConfigurationTarget.Global);
+      await cfg.update('defaultModel', currentModel, vscode.ConfigurationTarget.Global);
+      updateStatusBar();
+      sendInitState();
+      settingsPanel.webview.postMessage({ type: 'ollamaResetResult', ollamaBaseUrl: ollamaHost });
       return;
     }
     if (msg.command === 'saveAllSettings' && msg.settings) {
       const s = msg.settings;
+      const check = ollamaConfig.validateAndNormalizeOllamaUrl(s.host || ollamaConfig.DEFAULT_OLLAMA_BASE_URL);
+      if (!check.valid) {
+        settingsPanel.webview.postMessage({ type: 'ollamaSaveError', error: check.error });
+        vscode.window.showErrorMessage(check.error);
+        return;
+      }
       permissionPreset = s.permissionPreset || 'ask';
       allowOutsideWorkspace = !!s.allowOutsideWorkspace;
-      currentModel = s.model || currentModel;
+      currentModel = s.model !== undefined ? s.model : currentModel;
       reasoningLevel = s.reasoningLevel || reasoningLevel;
       contextWindow = s.contextWindow || contextWindow;
       temperature = s.temperature ?? temperature;
-      ollamaHost = s.host || ollamaHost;
+      ollamaHost = check.normalizedUrl;
       visionHost = s.visionHost || visionHost;
+
+      ollamaConfig.saveOllamaConfig({
+        ollamaBaseUrl: ollamaHost,
+        selectedModel: currentModel,
+      });
 
       await context.globalState.update('antigravity.permissionPreset', permissionPreset);
       await context.globalState.update('antigravity.allowOutsideWorkspace', allowOutsideWorkspace);
@@ -1392,6 +1505,10 @@ function openAntigravitySettingsTab(context) {
 
       updateStatusBar();
       sendInitState();
+      settingsPanel.webview.postMessage({ type: 'ollamaSaveSuccess', host: ollamaHost, warning: check.warning });
+      if (check.warning) {
+        vscode.window.showWarningMessage(check.warning);
+      }
       vscode.window.showInformationMessage(`Antigravity Settings saved & applied (Host: ${ollamaHost})`);
     }
   });

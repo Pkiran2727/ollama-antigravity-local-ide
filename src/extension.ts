@@ -2,12 +2,14 @@ import * as vscode from 'vscode';
 import { OllamaClient } from './ollamaClient';
 import { AntigravityAgent } from './agent';
 import { AntigravityDiffContentProvider, DiffManager } from './diffManager';
+import { loadOllamaConfig } from './config/ollamaConfig';
 
 export function activate(context: vscode.ExtensionContext) {
   // Load configuration
   const config = vscode.workspace.getConfiguration('antigravity');
-  const ollamaHost = config.get<string>('ollamaHost', 'http://127.0.0.1:11434');
-  const modelName = config.get<string>('model', 'deepseek-r1:14b');
+  const persisted = loadOllamaConfig();
+  const ollamaHost = config.get<string>('ollamaHost', persisted.ollamaBaseUrl);
+  const modelName = config.get<string>('model', persisted.selectedModel || '');
   const contextWindow = config.get<number>('contextWindow', 32768);
 
   const ollama = new OllamaClient(ollamaHost, modelName, contextWindow);
@@ -111,8 +113,9 @@ Return ONLY the modified code without explanations, markdown backticks, or pream
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravity')) {
         const updatedConfig = vscode.workspace.getConfiguration('antigravity');
-        const newHost = updatedConfig.get<string>('ollamaHost', 'http://127.0.0.1:11434');
-        const newModel = updatedConfig.get<string>('model', 'deepseek-r1:14b');
+        const persistedUpdated = loadOllamaConfig();
+        const newHost = updatedConfig.get<string>('ollamaHost', persistedUpdated.ollamaBaseUrl);
+        const newModel = updatedConfig.get<string>('model', persistedUpdated.selectedModel || '');
         const newCtx = updatedConfig.get<number>('contextWindow', 32768);
         ollama.updateConfig(newHost, newModel, newCtx);
       }

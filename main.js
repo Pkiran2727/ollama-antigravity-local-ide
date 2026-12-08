@@ -5,6 +5,15 @@ const http = require('http');
 const https = require('https');
 const { resolveWorkspacePath } = require('./security/workspacePath');
 const { executeApprovedCommand } = require('./security/shellApproval');
+const {
+  validateAndNormalizeOllamaUrl,
+  loadOllamaConfig,
+  saveOllamaConfig,
+  resetOllamaConfig,
+  testOllamaConnection,
+} = require('./config/ollamaConfig');
+
+let activeTestAbortController = null;
 
 let mainWindow;
 
@@ -194,9 +203,64 @@ ipcMain.handle('run-command', async (event, command, timeoutMs = 30000) => {
   return { output: res.output, denied: res.denied };
 });
 
+ipcMain.handle('ollama-get-config', () => {
+  return loadOllamaConfig();
+});
+
+ipcMain.handle('ollama-save-config', (event, { ollamaBaseUrl, selectedModel }) => {
+  try {
+    const check = validateAndNormalizeOllamaUrl(ollamaBaseUrl);
+    if (!check.valid) {
+      return { ok: false, error: check.error };
+    }
+    const saved = saveOllamaConfig({
+      ollamaBaseUrl: check.normalizedUrl,
+      ...(typeof selectedModel === 'string' ? { selectedModel } : {}),
+    });
+    return {
+      ok: true,
+      config: saved,
+      isLoopback: check.isLoopback,
+      warning: check.warning,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('ollama-reset-config', () => {
+  const config = resetOllamaConfig();
+  return { ok: true, config };
+});
+
+ipcMain.handle('ollama-test-connection', async (event, rawUrl) => {
+  if (activeTestAbortController) {
+    activeTestAbortController.abort();
+  }
+  activeTestAbortController = new AbortController();
+  const currentController = activeTestAbortController;
+  try {
+    return await testOllamaConnection(rawUrl, {
+      timeoutMs: 5000,
+      signal: currentController.signal,
+    });
+  } finally {
+    if (activeTestAbortController === currentController) {
+      activeTestAbortController = null;
+    }
+  }
+});
+
 // Stream Ollama to Renderer
 ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWindow, requestId }) => {
-  const cleanHost = (host || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const configured = loadOllamaConfig();
+  const targetHost = host || configured.ollamaBaseUrl;
+  const check = validateAndNormalizeOllamaUrl(targetHost);
+  if (!check.valid) {
+    event.sender.send(`ollama-error-${requestId}`, check.error);
+    return;
+  }
+  const cleanHost = check.normalizedUrl;
   const url = new URL(`${cleanHost}/api/chat`);
   const isHttps = url.protocol === 'https:';
   const transport = isHttps ? https : http;

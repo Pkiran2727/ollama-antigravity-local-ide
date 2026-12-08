@@ -1,6 +1,7 @@
 import * as http from 'http';
 import * as https from 'https';
 import { URL } from 'url';
+import { loadOllamaConfig, validateAndNormalizeOllamaUrl, DEFAULT_OLLAMA_BASE_URL } from './config/ollamaConfig';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -19,14 +20,21 @@ export class OllamaClient {
   private model: string;
   private contextWindow: number;
 
-  constructor(hostUrl = 'http://127.0.0.1:11434', model = 'deepseek-r1:14b', contextWindow = 32768) {
-    this.hostUrl = hostUrl.replace(/\/+$/, '');
-    this.model = model;
+  constructor(hostUrl?: string, model?: string, contextWindow = 32768) {
+    const persisted = loadOllamaConfig();
+    const rawHost = hostUrl || persisted.ollamaBaseUrl || DEFAULT_OLLAMA_BASE_URL;
+    const check = validateAndNormalizeOllamaUrl(rawHost);
+    this.hostUrl = check.valid && check.normalizedUrl ? check.normalizedUrl : DEFAULT_OLLAMA_BASE_URL;
+    this.model = model || persisted.selectedModel || '';
     this.contextWindow = contextWindow;
   }
 
   public updateConfig(hostUrl: string, model: string, contextWindow: number) {
-    this.hostUrl = hostUrl.replace(/\/+$/, '');
+    const check = validateAndNormalizeOllamaUrl(hostUrl);
+    if (!check.valid || !check.normalizedUrl) {
+      throw new Error(check.error || 'Invalid Ollama server URL');
+    }
+    this.hostUrl = check.normalizedUrl;
     this.model = model;
     this.contextWindow = contextWindow;
   }
