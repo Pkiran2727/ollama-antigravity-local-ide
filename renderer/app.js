@@ -463,12 +463,21 @@ function setupEventListeners() {
     settingsModal.style.display = 'none';
   });
 
+  let testRequestSeq = 0;
+
   const runTestAndPopulate = async (targetUrl) => {
+    const seq = ++testRequestSeq;
     statusEl.textContent = 'Status: Testing connection...';
     modelWarnEl.style.display = 'none';
+    modelSelect.innerHTML = '<option value="">-- Refreshing models... --</option>';
     const res = await api.testOllamaConnection(targetUrl);
+    if (seq !== testRequestSeq) return res;
     warnEl.style.display = res.warning ? 'block' : 'none';
     statusEl.textContent = `Status: ${res.status} — ${res.message}`;
+    if (!res.ok) {
+      modelSelect.innerHTML = '<option value="">-- Server unavailable --</option>';
+      return res;
+    }
     if (res.ok) {
       const prevModel = modelSelect.value || config.model;
       modelSelect.innerHTML = '';

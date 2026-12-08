@@ -1349,24 +1349,33 @@ function openAntigravitySettingsTab(context) {
         document.getElementById('tab-' + t).style.display = t === name ? 'block' : 'none';
       });
     }
+    let testSeq = 0;
     function testOllama() {
+      const seq = ++testSeq;
       const host = document.getElementById('ollamaHost').value.trim();
       document.getElementById('connStatus').textContent = 'Testing connection...';
       document.getElementById('modelMissingWarn').style.display = 'none';
-      vscode.postMessage({ command: 'testOllamaHost', host });
+      document.getElementById('modelSelect').innerHTML = '<option value="">-- Refreshing models... --</option>';
+      vscode.postMessage({ command: 'testOllamaHost', host, seq });
     }
     function refreshModels() {
       testOllama();
     }
     function resetDefaults() {
+      testSeq++;
       vscode.postMessage({ command: 'resetOllamaDefaults' });
     }
     window.addEventListener('message', (e) => {
       const d = e.data;
       if (!d) return;
       if (d.type === 'ollamaTestResult') {
+        if (typeof d.seq === 'number' && d.seq !== testSeq) return;
         document.getElementById('connStatus').textContent = d.status + ' — ' + d.message;
         document.getElementById('nonLoopbackWarn').style.display = d.warning ? 'block' : 'none';
+        if (!d.ok) {
+          document.getElementById('modelSelect').innerHTML = '<option value="">-- Server unavailable --</option>';
+          return;
+        }
         if (d.ok && Array.isArray(d.models)) {
           const sel = document.getElementById('modelSelect');
           const prev = sel.value || document.getElementById('model').value.trim();
@@ -1444,7 +1453,7 @@ function openAntigravitySettingsTab(context) {
           timeoutMs: 5000,
           signal: ctrl.signal,
         });
-        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', ...result });
+        settingsPanel.webview.postMessage({ type: 'ollamaTestResult', seq: msg.seq, ...result });
       } finally {
         if (activeCascadeTestController === ctrl) activeCascadeTestController = null;
       }

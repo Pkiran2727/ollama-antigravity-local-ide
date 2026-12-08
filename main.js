@@ -17,6 +17,16 @@ let activeTestAbortController = null;
 
 let mainWindow;
 
+function assertTrustedIpcSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    throw new Error('Unauthorized IPC sender.');
+  }
+  const frameUrl = event.senderFrame && event.senderFrame.url ? event.senderFrame.url : '';
+  if (!frameUrl.startsWith('file://')) {
+    throw new Error('Unauthorized IPC frame origin.');
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1500,
@@ -203,12 +213,15 @@ ipcMain.handle('run-command', async (event, command, timeoutMs = 30000) => {
   return { output: res.output, denied: res.denied };
 });
 
-ipcMain.handle('ollama-get-config', () => {
+ipcMain.handle('ollama-get-config', (event) => {
+  assertTrustedIpcSender(event);
   return loadOllamaConfig();
 });
 
-ipcMain.handle('ollama-save-config', (event, { ollamaBaseUrl, selectedModel }) => {
+ipcMain.handle('ollama-save-config', (event, payload) => {
+  assertTrustedIpcSender(event);
   try {
+    const { ollamaBaseUrl, selectedModel } = payload || {};
     const check = validateAndNormalizeOllamaUrl(ollamaBaseUrl);
     if (!check.valid) {
       return { ok: false, error: check.error };
@@ -228,12 +241,14 @@ ipcMain.handle('ollama-save-config', (event, { ollamaBaseUrl, selectedModel }) =
   }
 });
 
-ipcMain.handle('ollama-reset-config', () => {
+ipcMain.handle('ollama-reset-config', (event) => {
+  assertTrustedIpcSender(event);
   const config = resetOllamaConfig();
   return { ok: true, config };
 });
 
 ipcMain.handle('ollama-test-connection', async (event, rawUrl) => {
+  assertTrustedIpcSender(event);
   if (activeTestAbortController) {
     activeTestAbortController.abort();
   }
@@ -253,11 +268,22 @@ ipcMain.handle('ollama-test-connection', async (event, rawUrl) => {
 
 // Stream Ollama to Renderer
 ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWindow, requestId }) => {
+  try {
+    assertTrustedIpcSender(event);
+  } catch (err) {
+    event.sender.send(`ollama-error-${requestId}`, err.message);
+    return;
+  }
   const configured = loadOllamaConfig();
   const targetHost = host || configured.ollamaBaseUrl;
   const check = validateAndNormalizeOllamaUrl(targetHost);
   if (!check.valid) {
     event.sender.send(`ollama-error-${requestId}`, check.error);
+    return;
+  }
+  const activeModel = model || configured.selectedModel;
+  if (!activeModel) {
+    event.sender.send(`ollama-error-${requestId}`, 'No Ollama model selected. Open Settings → Ollama Server Connection to select a model.');
     return;
   }
   const cleanHost = check.normalizedUrl;
@@ -266,7 +292,7 @@ ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWind
   const transport = isHttps ? https : http;
 
   const payload = JSON.stringify({
-    model: model || 'deepseek-r1:14b',
+    model: activeModel,
     messages: messages,
     stream: true,
     options: {

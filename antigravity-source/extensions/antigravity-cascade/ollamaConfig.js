@@ -148,8 +148,11 @@ function saveOllamaConfig(patch, configPath = getDefaultConfigPath()) {
     updatedAt: new Date().toISOString(),
   };
 
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), { encoding: 'utf8', mode: 0o600 });
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, configPath);
   return merged;
 }
 
