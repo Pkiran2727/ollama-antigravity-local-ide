@@ -27,6 +27,7 @@ const filesToSync = [
   'diffManager.js',
   'jsonRepair.js',
   'mcpClient.js',
+  'ollamaConfig.js',
   'pluginManager.js',
   'rulesLoader.js',
   'skillsLoader.js',
