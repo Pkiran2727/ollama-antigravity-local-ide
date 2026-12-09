@@ -68,6 +68,10 @@ export function validateAndNormalizeOllamaUrl(rawInput: string): UrlValidationRe
   if (!parsed.hostname) {
     return { valid: false, error: 'Invalid URL: Missing hostname or IP address.' };
   }
+  const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (bareHost === '0.0.0.0' || bareHost === '::') {
+    return { valid: false, error: 'Invalid URL: Bind-all address (0.0.0.0 / ::) cannot be used as a client endpoint.' };
+  }
   if (parsed.port) {
     const portNum = Number(parsed.port);
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
@@ -104,11 +108,11 @@ export function loadOllamaConfig(configPath: string = getDefaultConfigPath()): O
   }
 
   let baseUrl = DEFAULT_OLLAMA_BASE_URL;
-  if (typeof fileData.ollamaBaseUrl === 'string' && fileData.ollamaBaseUrl.trim()) {
+  if (typeof fileData.ollamaBaseUrl === 'string' && fileData.ollamaBaseUrl.trim() && fileData.isUserConfigured !== false) {
     const check = validateAndNormalizeOllamaUrl(fileData.ollamaBaseUrl);
     if (check.valid && check.normalizedUrl) baseUrl = check.normalizedUrl;
-  } else if (process.env.OLLAMA_HOST) {
-    const envCheck = validateAndNormalizeOllamaUrl(process.env.OLLAMA_HOST);
+  } else if (process.env.ANTIGRAVITY_OLLAMA_BASE_URL) {
+    const envCheck = validateAndNormalizeOllamaUrl(process.env.ANTIGRAVITY_OLLAMA_BASE_URL);
     if (envCheck.valid && envCheck.normalizedUrl) baseUrl = envCheck.normalizedUrl;
   }
 

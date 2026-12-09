@@ -116,6 +116,12 @@ async function main() {
     assert.strictEqual(validateAndNormalizeOllamaUrl('http://127.0.0.1:11434#frag').valid, false);
   });
 
+  await runTest('Rejects bind-all addresses (0.0.0.0 and ::)', () => {
+    assert.strictEqual(validateAndNormalizeOllamaUrl('http://0.0.0.0:11434').valid, false);
+    assert.strictEqual(validateAndNormalizeOllamaUrl('0.0.0.0:11434').valid, false);
+    assert.strictEqual(validateAndNormalizeOllamaUrl('http://[::]:11434').valid, false);
+  });
+
   console.log('\n[2/3] Persistent Configuration Tests');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ollama-cfg-'));
@@ -141,6 +147,34 @@ async function main() {
     assert.strictEqual(reset.ollamaBaseUrl, DEFAULT_OLLAMA_BASE_URL);
     assert.strictEqual(reset.selectedModel, '');
     assert.strictEqual(reset.unrelatedSetting, 'keep-me');
+  });
+
+  await runTest('Ignores server-bind OLLAMA_HOST=0.0.0.0:11434 and honors ANTIGRAVITY_OLLAMA_BASE_URL on first run', () => {
+    const firstRunPath = path.join(tmpDir, 'first-run-config.json');
+    const prevOllamaHost = process.env.OLLAMA_HOST;
+    const prevClientEnv = process.env.ANTIGRAVITY_OLLAMA_BASE_URL;
+    try {
+      process.env.OLLAMA_HOST = '0.0.0.0:11434';
+      process.env.ANTIGRAVITY_OLLAMA_BASE_URL = 'http://192.168.1.77:11434';
+      const cfg = loadOllamaConfig(firstRunPath);
+      assert.strictEqual(cfg.ollamaBaseUrl, 'http://192.168.1.77:11434');
+
+      // Generated default file with isUserConfigured: false must not override ANTIGRAVITY_OLLAMA_BASE_URL
+      fs.writeFileSync(firstRunPath, JSON.stringify({ ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL, isUserConfigured: false }), 'utf8');
+      const cfgWithGeneratedDefault = loadOllamaConfig(firstRunPath);
+      assert.strictEqual(cfgWithGeneratedDefault.ollamaBaseUrl, 'http://192.168.1.77:11434');
+
+      // Explicitly saved configuration overrides ANTIGRAVITY_OLLAMA_BASE_URL
+      saveOllamaConfig({ ollamaBaseUrl: 'http://192.168.1.88:11434', selectedModel: 'custom:latest' }, firstRunPath);
+      const cfgExplicit = loadOllamaConfig(firstRunPath);
+      assert.strictEqual(cfgExplicit.ollamaBaseUrl, 'http://192.168.1.88:11434');
+      assert.strictEqual(cfgExplicit.selectedModel, 'custom:latest');
+    } finally {
+      if (prevOllamaHost === undefined) delete process.env.OLLAMA_HOST;
+      else process.env.OLLAMA_HOST = prevOllamaHost;
+      if (prevClientEnv === undefined) delete process.env.ANTIGRAVITY_OLLAMA_BASE_URL;
+      else process.env.ANTIGRAVITY_OLLAMA_BASE_URL = prevClientEnv;
+    }
   });
 
   console.log('\n[3/3] Mocked Connection & Model Discovery Tests');

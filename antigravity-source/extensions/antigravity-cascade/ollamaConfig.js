@@ -66,6 +66,11 @@ function validateAndNormalizeOllamaUrl(rawInput) {
     return { valid: false, error: 'Invalid URL: Missing hostname or IP address.' };
   }
 
+  const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (bareHost === '0.0.0.0' || bareHost === '::') {
+    return { valid: false, error: 'Invalid URL: Bind-all address (0.0.0.0 / ::) cannot be used as a client endpoint.' };
+  }
+
   // Validate port explicitly if present in input
   if (parsed.port) {
     const portNum = Number(parsed.port);
@@ -107,11 +112,11 @@ function loadOllamaConfig(configPath = getDefaultConfigPath()) {
   }
 
   let baseUrl = DEFAULT_OLLAMA_BASE_URL;
-  if (typeof fileData.ollamaBaseUrl === 'string' && fileData.ollamaBaseUrl.trim()) {
+  if (typeof fileData.ollamaBaseUrl === 'string' && fileData.ollamaBaseUrl.trim() && fileData.isUserConfigured !== false) {
     const check = validateAndNormalizeOllamaUrl(fileData.ollamaBaseUrl);
     if (check.valid) baseUrl = check.normalizedUrl;
-  } else if (process.env.OLLAMA_HOST) {
-    const envCheck = validateAndNormalizeOllamaUrl(process.env.OLLAMA_HOST);
+  } else if (process.env.ANTIGRAVITY_OLLAMA_BASE_URL) {
+    const envCheck = validateAndNormalizeOllamaUrl(process.env.ANTIGRAVITY_OLLAMA_BASE_URL);
     if (envCheck.valid) baseUrl = envCheck.normalizedUrl;
   }
 
@@ -145,6 +150,7 @@ function saveOllamaConfig(patch, configPath = getDefaultConfigPath()) {
     ...existing,
     ...(patch || {}),
     ollamaBaseUrl: nextUrl,
+    isUserConfigured: patch && typeof patch.isUserConfigured === 'boolean' ? patch.isUserConfigured : true,
     updatedAt: new Date().toISOString(),
   };
 

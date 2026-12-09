@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const { pathToFileURL } = require('url');
 const { resolveWorkspacePath } = require('./security/workspacePath');
 const { executeApprovedCommand } = require('./security/shellApproval');
 const {
@@ -17,12 +18,15 @@ let activeTestAbortController = null;
 
 let mainWindow;
 
+const TRUSTED_RENDERER_URL = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
+
 function assertTrustedIpcSender(event) {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
     throw new Error('Unauthorized IPC sender.');
   }
   const frameUrl = event.senderFrame && event.senderFrame.url ? event.senderFrame.url : '';
-  if (!frameUrl.startsWith('file://')) {
+  const cleanFrameUrl = frameUrl.split('#')[0].split('?')[0];
+  if (cleanFrameUrl !== TRUSTED_RENDERER_URL) {
     throw new Error('Unauthorized IPC frame origin.');
   }
 }
