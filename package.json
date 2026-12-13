@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "sync:distros": "node scripts/sync-distros.js",
-    "test": "node antigravity-source/test-all.js && node tests/security.test.js && node tests/plugins.test.js"
+    "test": "node antigravity-source/test-all.js && node tests/security.test.js && node tests/plugins.test.js && node tests/ollamaConfig.test.js"
   },
   "author": "Local Developer",
   "license": "MIT",

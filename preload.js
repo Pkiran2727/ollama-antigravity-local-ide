@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld('antigravityApi', {
   writeFile: (relPath, content, overwrite) => ipcRenderer.invoke('write-file', relPath, content, overwrite),
   replaceContent: (relPath, target, replacement) => ipcRenderer.invoke('replace-content', relPath, target, replacement),
   runCommand: (command, timeout) => ipcRenderer.invoke('run-command', command, timeout),
+  getOllamaConfig: () => ipcRenderer.invoke('ollama-get-config'),
+  saveOllamaConfig: (payload) => ipcRenderer.invoke('ollama-save-config', payload),
+  resetOllamaConfig: () => ipcRenderer.invoke('ollama-reset-config'),
+  testOllamaConnection: (url) => ipcRenderer.invoke('ollama-test-connection', url),
 
   // Streaming Ollama
   streamOllama: (config, callbacks) => {
@@ -37,5 +41,12 @@ contextBridge.exposeInMainWorld('antigravityApi', {
     ipcRenderer.on(`ollama-done-${requestId}`, onDone);
 
     ipcRenderer.send('ollama-stream-request', { ...config, requestId });
+    return requestId;
+  },
+
+  cancelOllamaStream: (requestId) => {
+    if (typeof requestId === 'string' && requestId) {
+      ipcRenderer.send('ollama-cancel-stream', requestId);
+    }
   }
 });

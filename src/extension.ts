@@ -2,12 +2,16 @@ import * as vscode from 'vscode';
 import { OllamaClient } from './ollamaClient';
 import { AntigravityAgent } from './agent';
 import { AntigravityDiffContentProvider, DiffManager } from './diffManager';
+import { resolveAuthoritativeOllamaConfig } from './config/ollamaConfig';
 
 export function activate(context: vscode.ExtensionContext) {
-  // Load configuration
+  // Load configuration (shared ~/.antigravity/ollama-config.json is authoritative)
   const config = vscode.workspace.getConfiguration('antigravity');
-  const ollamaHost = config.get<string>('ollamaHost', 'http://127.0.0.1:11434');
-  const modelName = config.get<string>('model', 'deepseek-r1:14b');
+  const legacyHost = config.inspect<string>('ollamaHost')?.globalValue;
+  const legacyModel = config.inspect<string>('model')?.globalValue;
+  const resolved = resolveAuthoritativeOllamaConfig(legacyHost, legacyModel);
+  const ollamaHost = resolved.ollamaBaseUrl;
+  const modelName = resolved.selectedModel || '';
   const contextWindow = config.get<number>('contextWindow', 32768);
 
   const ollama = new OllamaClient(ollamaHost, modelName, contextWindow);
@@ -111,10 +115,12 @@ Return ONLY the modified code without explanations, markdown backticks, or pream
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravity')) {
         const updatedConfig = vscode.workspace.getConfiguration('antigravity');
-        const newHost = updatedConfig.get<string>('ollamaHost', 'http://127.0.0.1:11434');
-        const newModel = updatedConfig.get<string>('model', 'deepseek-r1:14b');
+        const resolvedUpdated = resolveAuthoritativeOllamaConfig(
+          updatedConfig.inspect<string>('ollamaHost')?.globalValue,
+          updatedConfig.inspect<string>('model')?.globalValue
+        );
         const newCtx = updatedConfig.get<number>('contextWindow', 32768);
-        ollama.updateConfig(newHost, newModel, newCtx);
+        ollama.updateConfig(resolvedUpdated.ollamaBaseUrl, resolvedUpdated.selectedModel || '', newCtx);
       }
     })
   );

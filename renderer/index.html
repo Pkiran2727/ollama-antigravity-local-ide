@@ -20,9 +20,9 @@
     </div>
     <div class="workspace-pill" id="current-workspace-display">Loading workspace...</div>
     <div class="header-status">
-      <div class="status-indicator">
+      <div class="status-indicator" id="header-connection-pill" style="cursor:pointer;" title="Configure Ollama Server Connection">
         <span class="status-dot"></span>
-        <span id="model-tag">deepseek-r1:14b @ 127.0.0.1</span>
+        <span id="model-tag">No model selected @ 127.0.0.1</span>
       </div>
     </div>
   </header>
@@ -82,7 +82,7 @@
         <div class="agent-msg assistant">
           <div class="msg-header">Antigravity</div>
           <div class="msg-body">
-            Hello! I am your local Antigravity AI pair programmer connected directly to <strong>deepseek-r1:14b</strong> at <code>127.0.0.1</code>.
+            Hello! I am your local Antigravity AI pair programmer. Open <strong>Settings (⚙️) → Ollama Server Connection</strong> to configure your Ollama server URL and select an installed model.
             <br><br>
             I can inspect your workspace, write new files, perform precise diff replacements, and run terminal commands. How can I help you?
           </div>
@@ -100,6 +100,40 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <!-- Ollama Server Connection Settings Modal -->
+  <div id="ollama-settings-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:2000; align-items:center; justify-content:center;">
+    <div style="background:#18181b; border:1px solid #32323d; border-radius:10px; width:480px; max-width:92vw; padding:20px; color:#e4e4e7; box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h3 style="margin:0; font-size:16px;">Ollama Server Connection</h3>
+        <button id="close-ollama-settings-btn" class="icon-btn">✕</button>
+      </div>
+      <div style="margin-bottom:12px;">
+        <label for="ollama-url-input" style="display:block; font-size:12px; font-weight:600; margin-bottom:5px;">Ollama Server URL / IP Address</label>
+        <input id="ollama-url-input" type="text" placeholder="http://127.0.0.1:11434" style="width:100%; box-sizing:border-box; padding:8px 10px; background:#222228; color:#e4e4e7; border:1px solid #3f3f46; border-radius:6px; font-size:13px;" />
+        <div style="font-size:11px; color:#8b8b99; margin-top:4px;">Examples: <code>http://127.0.0.1:11434</code>, <code>http://192.168.1.50:11434</code>, <code>http://my-ollama-server:11434</code></div>
+      </div>
+      <div id="ollama-nonloopback-warning" style="display:none; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); color:#fcd34d; padding:8px 10px; border-radius:6px; font-size:11.5px; margin-bottom:12px;">
+        Your prompts and relevant application data may be sent to the configured Ollama server. Only connect to a server you trust.
+      </div>
+      <div style="margin-bottom:12px;">
+        <label for="ollama-model-select" style="display:block; font-size:12px; font-weight:600; margin-bottom:5px;">Selected Model</label>
+        <select id="ollama-model-select" style="width:100%; box-sizing:border-box; padding:8px 10px; background:#222228; color:#e4e4e7; border:1px solid #3f3f46; border-radius:6px; font-size:13px;">
+          <option value="">-- Click Refresh Models --</option>
+        </select>
+        <div id="ollama-model-warning" style="display:none; color:#fca5a5; font-size:11.5px; margin-top:4px;"></div>
+      </div>
+      <div id="ollama-connection-status" style="font-size:12px; padding:8px 10px; background:#222228; border-radius:6px; margin-bottom:14px; color:#a1a1aa;">
+        Status: Not connected
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end;">
+        <button id="ollama-reset-btn" class="secondary-btn">Reset to Default</button>
+        <button id="ollama-test-btn" class="secondary-btn">Test Connection</button>
+        <button id="ollama-refresh-models-btn" class="secondary-btn">Refresh Models</button>
+        <button id="ollama-save-btn" class="btn-primary">Save Settings</button>
+      </div>
+    </div>
   </div>
 
   <script src="app.js"></script>

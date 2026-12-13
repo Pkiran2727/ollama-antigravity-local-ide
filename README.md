@@ -60,6 +60,43 @@ Google Antigravity & Cursor రూపొందించిన అధికార
 
 ---
 
+## 🔌 Configure Your Own Ollama Server
+
+You do **not** need to edit any source code or change any hardcoded IP address to use your own Ollama server or models.
+
+### Quick Start (Fresh Clone)
+
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/Pkiran2727/ollama-antigravity-local-ide.git
+   cd ollama-antigravity-local-ide
+   ```
+2. **Install dependencies:**
+   ```bash
+   npm install
+   ```
+3. **Install and start Ollama** on your machine or private-network server (default port `11434`). Pull at least one model using `ollama pull <model-name>`.
+4. **Start the application:**
+   - Standalone Electron IDE: `npm start`
+   - Packaged Linux IDE: `./run-linux.sh`
+5. **Open Settings → Ollama Server Connection:**
+   - In the standalone IDE, click the **⚙️ Settings** icon in the left activity bar (or click the header status pill).
+   - In Antigravity Cascade, open **Settings (⚙️) → Ollama Server Connection**.
+6. **Enter your Ollama Server URL / IP Address:**
+   - Same computer (default): `http://127.0.0.1:11434`
+   - Another computer on your private network: `http://192.168.1.50:11434`
+   - Custom hostname: `http://my-ollama-server:11434`
+7. Click **Test Connection** to verify reachability and discover installed models.
+8. Click **Refresh Models** if needed, then select any model detected on your server from the dropdown.
+9. Click **Save Settings**. Your endpoint and selected model are persisted in user-level configuration (`~/.antigravity/ollama-config.json`) across restarts and never committed to Git.
+
+### Troubleshooting & Network Security
+
+- **Remote LAN Server:** If Ollama runs on another machine on your LAN, the server owner must configure Ollama to listen on that private network interface (e.g. `OLLAMA_HOST=0.0.0.0:11434`) and allow port `11434` in the host firewall.
+- **Security Warning:** Standard `http://` connections over a LAN are unencrypted. Only connect to Ollama servers you trust, and **never** expose an unauthenticated Ollama server directly to the public internet.
+
+---
+
 ## 🖥️ ఎలా రన్ చేయాలి? (How to Run)
 
 ### 1. Docker Microservices రన్ చేయడం (Vision Subagent):
