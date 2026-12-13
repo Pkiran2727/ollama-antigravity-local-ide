@@ -41,5 +41,12 @@ contextBridge.exposeInMainWorld('antigravityApi', {
     ipcRenderer.on(`ollama-done-${requestId}`, onDone);
 
     ipcRenderer.send('ollama-stream-request', { ...config, requestId });
+    return requestId;
+  },
+
+  cancelOllamaStream: (requestId) => {
+    if (typeof requestId === 'string' && requestId) {
+      ipcRenderer.send('ollama-cancel-stream', requestId);
+    }
   }
 });

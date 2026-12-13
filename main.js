@@ -8,12 +8,15 @@ const { resolveWorkspacePath } = require('./security/workspacePath');
 const { executeApprovedCommand } = require('./security/shellApproval');
 const {
   validateAndNormalizeOllamaUrl,
+  normalizeRequestHostname,
   loadOllamaConfig,
   saveOllamaConfig,
   resetOllamaConfig,
   testOllamaConnection,
 } = require('./config/ollamaConfig');
+const { OllamaStreamRegistry } = require('./config/streamManager');
 
+const streamRegistry = new OllamaStreamRegistry(60000);
 let activeTestAbortController = null;
 
 let mainWindow;
@@ -47,6 +50,11 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const wcId = mainWindow.webContents.id;
+  mainWindow.on('closed', () => {
+    streamRegistry.cancelAllForSender(wcId);
+    mainWindow = null;
+  });
 }
 
 app.whenReady().then(() => {
@@ -270,6 +278,19 @@ ipcMain.handle('ollama-test-connection', async (event, rawUrl) => {
   }
 });
 
+ipcMain.on('ollama-cancel-stream', (event, requestId) => {
+  try {
+    assertTrustedIpcSender(event);
+  } catch {
+    return;
+  }
+  if (typeof requestId !== 'string' || !requestId) return;
+  const res = streamRegistry.cancel(requestId, event.sender.id);
+  if (res.cancelled && !event.sender.isDestroyed()) {
+    event.sender.send(`ollama-done-${requestId}`);
+  }
+});
+
 // Stream Ollama to Renderer
 ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWindow, requestId }) => {
   try {
@@ -307,7 +328,7 @@ ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWind
 
   const req = transport.request(
     {
-      hostname: url.hostname,
+      hostname: normalizeRequestHostname(url.hostname),
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + url.search,
       method: 'POST',
@@ -319,9 +340,15 @@ ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWind
     (res) => {
       if (res.statusCode && res.statusCode >= 400) {
         let errBody = '';
-        res.on('data', (c) => (errBody += c));
+        res.on('data', (c) => {
+          streamRegistry.touch(requestId);
+          errBody += c;
+        });
         res.on('end', () => {
-          event.sender.send(`ollama-error-${requestId}`, `HTTP ${res.statusCode}: ${errBody}`);
+          streamRegistry.cleanup(requestId);
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(`ollama-error-${requestId}`, `HTTP ${res.statusCode}: ${errBody}`);
+          }
         });
         return;
       }
@@ -330,6 +357,7 @@ ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWind
       let isThinking = false;
 
       res.on('data', (chunk) => {
+        streamRegistry.touch(requestId);
         buffer += chunk.toString('utf-8');
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
@@ -373,13 +401,26 @@ ipcMain.on('ollama-stream-request', (event, { host, model, messages, contextWind
       });
 
       res.on('end', () => {
-        event.sender.send(`ollama-done-${requestId}`);
+        streamRegistry.cleanup(requestId);
+        if (!event.sender.isDestroyed()) {
+          event.sender.send(`ollama-done-${requestId}`);
+        }
       });
     }
   );
 
+  streamRegistry.register(requestId, event.sender.id, req, () => {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send(`ollama-error-${requestId}`, 'Ollama stream timed out due to inactivity.');
+    }
+  });
+
   req.on('error', (err) => {
-    event.sender.send(`ollama-error-${requestId}`, err.message);
+    const stillActive = streamRegistry.streams.has(requestId);
+    streamRegistry.cleanup(requestId);
+    if (stillActive && !event.sender.isDestroyed()) {
+      event.sender.send(`ollama-error-${requestId}`, err.message);
+    }
   });
 
   req.write(payload);

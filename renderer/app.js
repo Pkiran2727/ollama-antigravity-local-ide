@@ -24,6 +24,7 @@ let currentActiveFile = null;
 let currentWorkspace = '';
 let agentHistory = [];
 let isAgentRunning = false;
+let activeStreamRequestId = null;
 let pendingApprovals = new Map();
 
 // Configuration
@@ -194,7 +195,7 @@ async function runAgentCycle() {
 
     try {
       await new Promise((resolve, reject) => {
-        api.streamOllama(
+        activeStreamRequestId = api.streamOllama(
           {
             host: config.host,
             model: config.model,
@@ -401,6 +402,10 @@ function createAssistantContainer() {
 
 function setRunningState(running) {
   isAgentRunning = running;
+  if (!running && activeStreamRequestId) {
+    api.cancelOllamaStream(activeStreamRequestId);
+    activeStreamRequestId = null;
+  }
   agentSendBtn.style.display = running ? 'none' : 'block';
   agentStopBtn.style.display = running ? 'block' : 'none';
   if (!running) agentStatusBar.textContent = '';
@@ -486,19 +491,31 @@ function setupEventListeners() {
         emptyOpt.value = '';
         emptyOpt.textContent = '-- No models installed --';
         modelSelect.appendChild(emptyOpt);
+        modelSelect.value = '';
+        if (prevModel) {
+          modelWarnEl.textContent = `Warning: Previously selected model "${prevModel}" is unavailable because no models are installed on this server.`;
+          modelWarnEl.style.display = 'block';
+        }
       } else {
+        const placeholderOpt = document.createElement('option');
+        placeholderOpt.value = '';
+        placeholderOpt.textContent = '-- Select a model --';
+        modelSelect.appendChild(placeholderOpt);
         for (const m of res.models) {
           const opt = document.createElement('option');
           opt.value = m.name;
           opt.textContent = m.name;
           modelSelect.appendChild(opt);
         }
-        const stillExists = res.models.some((m) => m.name === prevModel);
-        if (prevModel && stillExists) {
+        const stillExists = Boolean(prevModel && res.models.some((m) => m.name === prevModel));
+        if (stillExists) {
           modelSelect.value = prevModel;
-        } else if (prevModel && !stillExists) {
-          modelWarnEl.textContent = `Warning: Previously selected model "${prevModel}" is unavailable on this server. Please select another model.`;
-          modelWarnEl.style.display = 'block';
+        } else {
+          modelSelect.value = '';
+          if (prevModel) {
+            modelWarnEl.textContent = `Warning: Previously selected model "${prevModel}" is unavailable on this server. Please select another model.`;
+            modelWarnEl.style.display = 'block';
+          }
         }
       }
     }
@@ -523,9 +540,10 @@ function setupEventListeners() {
   });
 
   document.getElementById('ollama-save-btn').addEventListener('click', async () => {
+    const selected = modelSelect.value || '';
     const res = await api.saveOllamaConfig({
       ollamaBaseUrl: urlInput.value,
-      selectedModel: modelSelect.value || config.model,
+      selectedModel: selected,
     });
     if (!res.ok) {
       statusEl.textContent = `Status: Invalid URL — ${res.error}`;

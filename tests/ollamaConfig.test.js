@@ -1,17 +1,22 @@
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 
 const {
   DEFAULT_OLLAMA_BASE_URL,
   NON_LOOPBACK_WARNING,
+  normalizeRequestHostname,
+  resolveModelSelection,
   validateAndNormalizeOllamaUrl,
   loadOllamaConfig,
   saveOllamaConfig,
   resetOllamaConfig,
   testOllamaConnection,
 } = require('../config/ollamaConfig');
+const { OllamaStreamRegistry } = require('../config/streamManager');
 
 let passed = 0;
 let failed = 0;
@@ -241,6 +246,147 @@ async function main() {
     assert.strictEqual(called, false);
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.status, 'Invalid URL');
+  });
+
+  console.log('\n[4/6] IPv6 HTTP Request Construction & Live Loopback Test');
+
+  await runTest('normalizeRequestHostname strips brackets for IPv6 and preserves IPv4/hostnames', () => {
+    assert.strictEqual(normalizeRequestHostname(new URL('http://[::1]:11434').hostname), '::1');
+    assert.strictEqual(normalizeRequestHostname(new URL('http://[fd00::1]:11434').hostname), 'fd00::1');
+    assert.strictEqual(normalizeRequestHostname(new URL('http://127.0.0.1:11434').hostname), '127.0.0.1');
+    assert.strictEqual(normalizeRequestHostname(new URL('http://my-ollama-server:11434').hostname), 'my-ollama-server');
+  });
+
+  await runTest('Executes real http.request against IPv6 [::1] using normalized hostname', async () => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((resolve) => server.listen(0, '::1', resolve));
+    const { port } = server.address();
+    try {
+      const url = new URL(`http://[::1]:${port}/api/tags`);
+      const body = await new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: normalizeRequestHostname(url.hostname),
+            port: url.port,
+            path: url.pathname,
+            method: 'GET',
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (c) => (data += c));
+            res.on('end', () => resolve(data));
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      assert.strictEqual(JSON.parse(body).ok, true);
+    } finally {
+      server.close();
+    }
+  });
+
+  console.log('\n[5/6] Model Selector Behavior Tests');
+
+  await runTest('Preserves previous model when available on server', () => {
+    const res = resolveModelSelection([{ name: 'alpha:7b' }, { name: 'beta:14b' }], 'beta:14b');
+    assert.strictEqual(res.selectedModel, 'beta:14b');
+    assert.strictEqual(res.missingModelWarning, null);
+  });
+
+  await runTest('Does not auto-select first model when previous model is missing', () => {
+    const res = resolveModelSelection([{ name: 'alpha:7b' }, { name: 'beta:14b' }], 'removed-model:latest');
+    assert.strictEqual(res.selectedModel, '');
+    assert.strictEqual(res.placeholder, '-- Select a model --');
+    assert.ok(res.missingModelWarning.includes('removed-model:latest'));
+  });
+
+  await runTest('Does not auto-select first model when no model was previously selected', () => {
+    const res = resolveModelSelection([{ name: 'alpha:7b' }], '');
+    assert.strictEqual(res.selectedModel, '');
+    assert.strictEqual(res.placeholder, '-- Select a model --');
+    assert.strictEqual(res.missingModelWarning, null);
+  });
+
+  await runTest('Handles empty model list safely', () => {
+    const res = resolveModelSelection([], 'alpha:7b');
+    assert.strictEqual(res.selectedModel, '');
+    assert.strictEqual(res.placeholder, '-- No models installed --');
+    assert.ok(res.missingModelWarning.includes('no models are installed'));
+  });
+
+  console.log('\n[6/6] Stream Cancellation & Inactivity Timeout Tests');
+
+  await runTest('Cancels stream only for originating sender and destroys HTTP request', () => {
+    const reg = new OllamaStreamRegistry(5000);
+    let destroyed = false;
+    reg.register('req-1', 101, { destroy: () => { destroyed = true; } });
+    const unauth = reg.cancel('req-1', 999);
+    assert.strictEqual(unauth.cancelled, false);
+    assert.strictEqual(destroyed, false);
+
+    const auth = reg.cancel('req-1', 101);
+    assert.strictEqual(auth.cancelled, true);
+    assert.strictEqual(destroyed, true);
+    assert.strictEqual(reg.streams.has('req-1'), false);
+  });
+
+  await runTest('Inactivity timeout resets when data arrives and fires when idle', async () => {
+    const reg = new OllamaStreamRegistry(60);
+    let timedOut = false;
+    let destroyed = false;
+    reg.register('req-2', 101, { destroy: () => { destroyed = true; } }, () => { timedOut = true; });
+    await new Promise((r) => setTimeout(r, 35));
+    reg.touch('req-2');
+    await new Promise((r) => setTimeout(r, 35));
+    assert.strictEqual(timedOut, false);
+    assert.strictEqual(destroyed, false);
+
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(timedOut, true);
+    assert.strictEqual(destroyed, true);
+  });
+
+  await runTest('cancelAllForSender cleans up all streams on window destruction', () => {
+    const reg = new OllamaStreamRegistry(5000);
+    let d1 = false;
+    let d2 = false;
+    reg.register('r1', 55, { destroy: () => { d1 = true; } });
+    reg.register('r2', 55, { destroy: () => { d2 = true; } });
+    const count = reg.cancelAllForSender(55);
+    assert.strictEqual(count, 2);
+    assert.strictEqual(d1 && d2, true);
+  });
+
+  await runTest('TypeScript resolveAuthoritativeOllamaConfig enforces shared config > env > one-time VS Code migration', () => {
+    const tsOutDir = path.join(tmpDir, 'ts-out');
+    const tscBin = path.join(__dirname, '..', 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+    execFileSync(tscBin, ['src/config/ollamaConfig.ts', '--outDir', tsOutDir, '--module', 'commonjs', '--target', 'ES2022', '--strict'], {
+      cwd: path.join(__dirname, '..'),
+    });
+    const tsCfg = require(path.join(tsOutDir, 'ollamaConfig.js'));
+
+    const sharedPath = path.join(tmpDir, 'ts-shared.json');
+    const prevEnv = process.env.ANTIGRAVITY_OLLAMA_BASE_URL;
+    try {
+      delete process.env.ANTIGRAVITY_OLLAMA_BASE_URL;
+      // 1. One-time migration when shared file does not exist
+      const migrated = tsCfg.resolveAuthoritativeOllamaConfig('http://192.168.1.60:11434', 'legacy-model:7b', sharedPath);
+      assert.strictEqual(migrated.ollamaBaseUrl, 'http://192.168.1.60:11434');
+      assert.strictEqual(migrated.selectedModel, 'legacy-model:7b');
+
+      // 2. Old VS Code setting must NEVER override explicitly saved shared configuration
+      saveOllamaConfig({ ollamaBaseUrl: 'http://192.168.1.99:11434', selectedModel: 'new-model:14b' }, sharedPath);
+      const authoritative = tsCfg.resolveAuthoritativeOllamaConfig('http://192.168.1.60:11434', 'legacy-model:7b', sharedPath);
+      assert.strictEqual(authoritative.ollamaBaseUrl, 'http://192.168.1.99:11434');
+      assert.strictEqual(authoritative.selectedModel, 'new-model:14b');
+    } finally {
+      if (prevEnv === undefined) delete process.env.ANTIGRAVITY_OLLAMA_BASE_URL;
+      else process.env.ANTIGRAVITY_OLLAMA_BASE_URL = prevEnv;
+    }
   });
 
   fs.rmSync(tmpDir, { recursive: true, force: true });

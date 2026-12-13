@@ -2,14 +2,16 @@ import * as vscode from 'vscode';
 import { OllamaClient } from './ollamaClient';
 import { AntigravityAgent } from './agent';
 import { AntigravityDiffContentProvider, DiffManager } from './diffManager';
-import { loadOllamaConfig } from './config/ollamaConfig';
+import { resolveAuthoritativeOllamaConfig } from './config/ollamaConfig';
 
 export function activate(context: vscode.ExtensionContext) {
-  // Load configuration
+  // Load configuration (shared ~/.antigravity/ollama-config.json is authoritative)
   const config = vscode.workspace.getConfiguration('antigravity');
-  const persisted = loadOllamaConfig();
-  const ollamaHost = config.get<string>('ollamaHost', persisted.ollamaBaseUrl);
-  const modelName = config.get<string>('model', persisted.selectedModel || '');
+  const legacyHost = config.inspect<string>('ollamaHost')?.globalValue;
+  const legacyModel = config.inspect<string>('model')?.globalValue;
+  const resolved = resolveAuthoritativeOllamaConfig(legacyHost, legacyModel);
+  const ollamaHost = resolved.ollamaBaseUrl;
+  const modelName = resolved.selectedModel || '';
   const contextWindow = config.get<number>('contextWindow', 32768);
 
   const ollama = new OllamaClient(ollamaHost, modelName, contextWindow);
@@ -113,11 +115,12 @@ Return ONLY the modified code without explanations, markdown backticks, or pream
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravity')) {
         const updatedConfig = vscode.workspace.getConfiguration('antigravity');
-        const persistedUpdated = loadOllamaConfig();
-        const newHost = updatedConfig.get<string>('ollamaHost', persistedUpdated.ollamaBaseUrl);
-        const newModel = updatedConfig.get<string>('model', persistedUpdated.selectedModel || '');
+        const resolvedUpdated = resolveAuthoritativeOllamaConfig(
+          updatedConfig.inspect<string>('ollamaHost')?.globalValue,
+          updatedConfig.inspect<string>('model')?.globalValue
+        );
         const newCtx = updatedConfig.get<number>('contextWindow', 32768);
-        ollama.updateConfig(newHost, newModel, newCtx);
+        ollama.updateConfig(resolvedUpdated.ollamaBaseUrl, resolvedUpdated.selectedModel || '', newCtx);
       }
     })
   );

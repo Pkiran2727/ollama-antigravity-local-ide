@@ -30,6 +30,35 @@ export function isLoopbackHostname(hostname: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+export function normalizeRequestHostname(hostname: string): string {
+  return (hostname || '').replace(/^\[|\]$/g, '');
+}
+
+export function buildOllamaRequestOptions(
+  baseUrl: string,
+  apiPath: string,
+  method: string,
+  headers?: Record<string, string | number>
+) {
+  const check = validateAndNormalizeOllamaUrl(baseUrl);
+  if (!check.valid || !check.normalizedUrl) {
+    throw new Error(check.error || 'Invalid Ollama server URL');
+  }
+  const url = new URL(`${check.normalizedUrl}${apiPath}`);
+  const isHttps = url.protocol === 'https:';
+  return {
+    isHttps,
+    url,
+    requestOptions: {
+      hostname: normalizeRequestHostname(url.hostname),
+      port: url.port || (isHttps ? 443 : 80),
+      path: url.pathname + url.search,
+      method,
+      headers,
+    },
+  };
+}
+
 export function validateAndNormalizeOllamaUrl(rawInput: string): UrlValidationResult {
   if (typeof rawInput !== 'string' || !rawInput.trim()) {
     return { valid: false, error: 'Invalid URL: Please enter an Ollama server URL or IP address.' };
@@ -121,4 +150,53 @@ export function loadOllamaConfig(configPath: string = getDefaultConfigPath()): O
     ollamaBaseUrl: baseUrl,
     selectedModel: typeof fileData.selectedModel === 'string' ? fileData.selectedModel : '',
   };
+}
+
+/**
+ * Resolves authoritative Ollama config with deterministic precedence:
+ * 1. Explicitly saved ~/.antigravity/ollama-config.json
+ * 2. ANTIGRAVITY_OLLAMA_BASE_URL (when no explicit user config exists)
+ * 3. One-time migration from legacy VS Code settings (only if shared config file does not exist)
+ * 4. Default localhost endpoint (http://127.0.0.1:11434)
+ */
+export function resolveAuthoritativeOllamaConfig(
+  vsCodeHost?: string,
+  vsCodeModel?: string,
+  configPath: string = getDefaultConfigPath()
+): OllamaUserConfig {
+  const hasSharedFile = fs.existsSync(configPath);
+  const shared = loadOllamaConfig(configPath);
+
+  if (hasSharedFile && shared.isUserConfigured !== false) {
+    return shared;
+  }
+
+  if (process.env.ANTIGRAVITY_OLLAMA_BASE_URL) {
+    return shared;
+  }
+
+  // One-time migration from legacy VS Code settings when shared config file does not exist
+  if (!hasSharedFile && (vsCodeHost || vsCodeModel)) {
+    let migratedHost = DEFAULT_OLLAMA_BASE_URL;
+    if (vsCodeHost) {
+      const check = validateAndNormalizeOllamaUrl(vsCodeHost);
+      if (check.valid && check.normalizedUrl) migratedHost = check.normalizedUrl;
+    }
+    const migratedModel = typeof vsCodeModel === 'string' ? vsCodeModel : '';
+    const dir = path.dirname(configPath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const migrated: OllamaUserConfig = {
+      ollamaBaseUrl: migratedHost,
+      selectedModel: migratedModel,
+      isUserConfigured: true,
+      migratedFromVsCode: true,
+      updatedAt: new Date().toISOString(),
+    };
+    const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(migrated, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, configPath);
+    return migrated;
+  }
+
+  return shared;
 }

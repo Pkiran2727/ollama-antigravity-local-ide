@@ -13,6 +13,28 @@ const pluginManager = require('./pluginManager');
 const ollamaConfig = require('./ollamaConfig');
 
 let activeCascadeTestController = null;
+let activeCascadeStreamReq = null;
+let activeCascadeStreamTimer = null;
+let activeCascadeAbortController = null;
+
+function cancelActiveCascadeGeneration() {
+  if (activeCascadeStreamTimer) {
+    clearTimeout(activeCascadeStreamTimer);
+    activeCascadeStreamTimer = null;
+  }
+  if (activeCascadeStreamReq) {
+    try {
+      activeCascadeStreamReq.destroy();
+    } catch {}
+    activeCascadeStreamReq = null;
+  }
+  if (activeCascadeAbortController) {
+    try {
+      activeCascadeAbortController.abort();
+    } catch {}
+    activeCascadeAbortController = null;
+  }
+}
 const { RulesLoader } = require('./rulesLoader');
 const { SkillsLoader } = require('./skillsLoader');
 
@@ -363,6 +385,13 @@ function activate(context) {
             await vscode.commands.executeCommand('antigravity.newChat');
             break;
 
+          case 'cancelGeneration':
+            cancelActiveCascadeGeneration();
+            if (activeWebviewView) {
+              activeWebviewView.webview.postMessage({ type: 'done' });
+            }
+            break;
+
           case 'listConversations':
             if (activeWebviewView) {
               activeWebviewView.webview.postMessage({
@@ -600,6 +629,7 @@ function activate(context) {
 
   // Command: New Chat
   const newChatCmd = vscode.commands.registerCommand('antigravity.newChat', () => {
+    cancelActiveCascadeGeneration();
     chatHistory = [];
     activeConversationId = null;
     if (activeWebviewView) {
@@ -1385,20 +1415,32 @@ function openAntigravitySettingsTab(context) {
             opt.value = '';
             opt.textContent = '-- No models installed --';
             sel.appendChild(opt);
+            sel.value = '';
+            if (prev) {
+              document.getElementById('modelMissingWarn').textContent = 'Selected model "' + prev + '" is unavailable because no models are installed on this server.';
+              document.getElementById('modelMissingWarn').style.display = 'block';
+            }
           } else {
+            const ph = document.createElement('option');
+            ph.value = '';
+            ph.textContent = '-- Select a model --';
+            sel.appendChild(ph);
             d.models.forEach(m => {
               const opt = document.createElement('option');
               opt.value = m.name;
               opt.textContent = m.name;
               sel.appendChild(opt);
             });
-            const exists = d.models.some(m => m.name === prev);
-            if (prev && exists) {
+            const exists = Boolean(prev && d.models.some(m => m.name === prev));
+            if (exists) {
               sel.value = prev;
               document.getElementById('model').value = prev;
-            } else if (prev && !exists) {
-              document.getElementById('modelMissingWarn').textContent = 'Selected model "' + prev + '" is unavailable on this server. Please choose another model.';
-              document.getElementById('modelMissingWarn').style.display = 'block';
+            } else {
+              sel.value = '';
+              if (prev) {
+                document.getElementById('modelMissingWarn').textContent = 'Selected model "' + prev + '" is unavailable on this server. Please choose another model.';
+                document.getElementById('modelMissingWarn').style.display = 'block';
+              }
             }
           }
         }
@@ -1420,10 +1462,11 @@ function openAntigravitySettingsTab(context) {
       }
     });
     function save() {
-      const selModel = document.getElementById('modelSelect').value;
+      const selEl = document.getElementById('modelSelect');
+      const selModel = selEl ? selEl.value : '';
       const textModel = document.getElementById('model').value.trim();
-      const chosenModel = selModel || textModel;
-      if (chosenModel) document.getElementById('model').value = chosenModel;
+      const chosenModel = selEl && selEl.options.length > 1 ? selModel : (selModel || textModel);
+      document.getElementById('model').value = chosenModel;
       vscode.postMessage({
         command: 'saveAllSettings',
         settings: {
@@ -1721,9 +1764,26 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
       }
     });
 
+    cancelActiveCascadeGeneration();
+
+    const resetInactivityTimer = (targetReq) => {
+      if (activeCascadeStreamTimer) clearTimeout(activeCascadeStreamTimer);
+      activeCascadeStreamTimer = setTimeout(() => {
+        if (activeCascadeStreamReq === targetReq) {
+          cancelActiveCascadeGeneration();
+          if (activeWebviewView) {
+            activeWebviewView.webview.postMessage({
+              type: 'error',
+              error: 'Ollama stream timed out due to inactivity.'
+            });
+          }
+        }
+      }, 60000);
+    };
+
     const req = transport.request(
       {
-        hostname: url.hostname,
+        hostname: ollamaConfig.normalizeRequestHostname(url.hostname),
         port: url.port || (isHttps ? 443 : 80),
         path: url.pathname + url.search,
         method: 'POST',
@@ -1735,8 +1795,12 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
       (res) => {
         if (res.statusCode && res.statusCode >= 400) {
           let errBody = '';
-          res.on('data', (c) => (errBody += c));
+          res.on('data', (c) => {
+            resetInactivityTimer(req);
+            errBody += c;
+          });
           res.on('end', () => {
+            if (activeCascadeStreamReq === req) cancelActiveCascadeGeneration();
             if (activeWebviewView) {
               activeWebviewView.webview.postMessage({
                 type: 'error',
@@ -1750,6 +1814,7 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
         let buffer = '';
         let fullAssistantReply = '';
         res.on('data', (chunk) => {
+          resetInactivityTimer(req);
           buffer += chunk.toString('utf-8');
           const lines = buffer.split('\n');
           buffer = lines.pop() || '';
@@ -1774,6 +1839,11 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
         });
 
         res.on('end', () => {
+          if (activeCascadeStreamReq === req) {
+            if (activeCascadeStreamTimer) clearTimeout(activeCascadeStreamTimer);
+            activeCascadeStreamTimer = null;
+            activeCascadeStreamReq = null;
+          }
           if (fullAssistantReply) {
             chatHistory.push({ role: 'assistant', content: fullAssistantReply });
             if (chatHistory.length > 40) {
@@ -1788,8 +1858,17 @@ async function handleChatRequest(userPrompt, attachedImageB64) {
       }
     );
 
+    activeCascadeStreamReq = req;
+    resetInactivityTimer(req);
+
     req.on('error', (err) => {
-      if (activeWebviewView) {
+      const wasActive = activeCascadeStreamReq === req;
+      if (wasActive) {
+        if (activeCascadeStreamTimer) clearTimeout(activeCascadeStreamTimer);
+        activeCascadeStreamTimer = null;
+        activeCascadeStreamReq = null;
+      }
+      if (wasActive && activeWebviewView) {
         activeWebviewView.webview.postMessage({
           type: 'error',
           error: `Connection error to ${cleanHost}: ${err.message}`

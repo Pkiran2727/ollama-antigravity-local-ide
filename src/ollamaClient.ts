@@ -1,7 +1,6 @@
 import * as http from 'http';
 import * as https from 'https';
-import { URL } from 'url';
-import { loadOllamaConfig, validateAndNormalizeOllamaUrl, DEFAULT_OLLAMA_BASE_URL } from './config/ollamaConfig';
+import { loadOllamaConfig, validateAndNormalizeOllamaUrl, buildOllamaRequestOptions, DEFAULT_OLLAMA_BASE_URL } from './config/ollamaConfig';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -56,9 +55,6 @@ export class OllamaClient {
     abortSignal?: AbortSignal
   ): Promise<{ content: string; thought: string }> {
     return new Promise((resolve, reject) => {
-      const endpoint = `${this.hostUrl}/api/chat`;
-      const url = new URL(endpoint);
-
       const requestPayload = JSON.stringify({
         model: this.model,
         messages: messages,
@@ -69,20 +65,19 @@ export class OllamaClient {
         }
       });
 
-      const isHttps = url.protocol === 'https:';
+      const { isHttps, requestOptions } = buildOllamaRequestOptions(
+        this.hostUrl,
+        '/api/chat',
+        'POST',
+        {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(requestPayload)
+        }
+      );
       const transport = isHttps ? https : http;
 
       const req = transport.request(
-        {
-          hostname: url.hostname,
-          port: url.port || (isHttps ? 443 : 80),
-          path: url.pathname + url.search,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(requestPayload)
-          }
-        },
+        requestOptions,
         (res) => {
           if (res.statusCode && res.statusCode >= 400) {
             let errorBody = '';

@@ -16,6 +16,48 @@ function isLoopbackHostname(hostname) {
 }
 
 /**
+ * Strips brackets from IPv6 hostnames (e.g. `[::1]` -> `::1`) so Node's
+ * `http.request` / `https.request` `hostname` option does not fail with ENOTFOUND.
+ */
+function normalizeRequestHostname(hostname) {
+  return (hostname || '').replace(/^\[|\]$/g, '');
+}
+
+/**
+ * Computes model dropdown state without silently selecting the first model
+ * when the previously selected model is missing or no model was selected.
+ */
+function resolveModelSelection(models, previousModel) {
+  const list = Array.isArray(models) ? models.filter((m) => m && m.name) : [];
+  if (list.length === 0) {
+    return {
+      selectedModel: '',
+      missingModelWarning: previousModel
+        ? `Selected model "${previousModel}" is unavailable because no models are installed on this server.`
+        : null,
+      placeholder: '-- No models installed --',
+    };
+  }
+
+  const hasPrevious = Boolean(previousModel && list.some((m) => m.name === previousModel));
+  if (hasPrevious) {
+    return {
+      selectedModel: previousModel,
+      missingModelWarning: null,
+      placeholder: '-- Select a model --',
+    };
+  }
+
+  return {
+    selectedModel: '',
+    missingModelWarning: previousModel
+      ? `Selected model "${previousModel}" is unavailable on this server. Please choose another model.`
+      : null,
+    placeholder: '-- Select a model --',
+  };
+}
+
+/**
  * Validates and normalizes a user-provided Ollama server URL or IP:port.
  * Accepts http/https, IPv4, IPv6, hostnames, optional missing scheme.
  * Rejects credentials, query strings, fragments, unsupported protocols, invalid ports.
@@ -284,6 +326,8 @@ module.exports = {
   NON_LOOPBACK_WARNING,
   getDefaultConfigPath,
   isLoopbackHostname,
+  normalizeRequestHostname,
+  resolveModelSelection,
   validateAndNormalizeOllamaUrl,
   loadOllamaConfig,
   saveOllamaConfig,
